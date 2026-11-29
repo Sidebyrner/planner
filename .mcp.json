@@ -1,0 +1,29 @@
+{
+  "mcpServers": {
+    "mobilebuildmcp": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mobilebuildmcp@latest",
+        "mcp"
+      ]
+    },
+    "xcode": {
+      "command": "xcrun",
+      "args": [
+        "mcpbridge"
+      ]
+    },
+    "sosumi": {
+      "type": "http",
+      "url": "https://sosumi.ai/mcp"
+    },
+    "peekaboo": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@steipete/peekaboo"
+      ]
+    }
+  }
+}
