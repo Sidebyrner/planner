@@ -1,3 +1,4 @@
+import QRCode from 'qrcode';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { checklistFromNotes } from '../shared/checklist';
 import { PROJECT_COLORS, type CalEvent, type ChecklistItem, type GmailStatus, type GoogleStatus, type Project, type ProjectColor, type Recurrence, type Settings, type Task, type TimeWindow } from '../shared/types';
@@ -874,10 +875,36 @@ const unwords = (text: string) => text.split(',').map((w) => w.trim()).filter(Bo
 interface AccessToken { id: string; name: string; kind: 'device' | 'mcp'; scope: 'full' | 'read'; createdAt: string; lastUsedAt: string | null; oauthClient: string | null }
 interface AccessSession { id: string; createdAt: string; lastSeenAt: string; userAgent: string; ip: string; current: boolean }
 
+/** The `planner://connect` link for a new app token, as a QR code to scan with the iPhone camera and a link to click on the Mac. */
+export function connectLink(server: string, token: string): string {
+  return `planner://connect?${new URLSearchParams({ server, token }).toString()}`;
+}
+
+function ConnectCode({ token }: { token: string }) {
+  const link = connectLink(window.location.origin, token);
+  const [qr, setQr] = useState<string | null>(null);
+  useEffect(() => {
+    QRCode.toDataURL(link, { margin: 1, width: 220, errorCorrectionLevel: 'M' })
+      .then(setQr)
+      .catch(() => setQr(null));
+  }, [link]);
+  return (
+    <div className="connect-code">
+      {qr && <img src={qr} width={180} height={180} alt="QR code that connects the Planner app to this server" />}
+      <div>
+        <p>
+          <b>Connect in one step.</b> Scan this with the iPhone camera, or on the Mac click <a href={link}>Open in Planner</a>. The app asks before it saves the token.
+        </p>
+        <p className="hint">The code holds the token, so don't share a screenshot of it.</p>
+      </div>
+    </div>
+  );
+}
+
 /** Who can get in: browser sessions, device tokens, agent tokens and connected connectors, each revocable. */
 function AccessSection() {
   const [data, setData] = useState<{ sessions: AccessSession[]; tokens: AccessToken[] } | null>(null);
-  const [made, setMade] = useState<{ name: string; token: string } | null>(null);
+  const [made, setMade] = useState<{ name: string; token: string; device: boolean } | null>(null);
   const [name, setName] = useState('');
   const [kind, setKind] = useState<'device' | 'mcp-full' | 'mcp-read'>('device');
   const [err, setErr] = useState<string | null>(null);
@@ -892,7 +919,7 @@ function AccessSection() {
         kind: kind === 'device' ? 'device' : 'mcp',
         scope: kind === 'mcp-read' ? 'read' : 'full',
       });
-      setMade({ name: name.trim(), token: res.token });
+      setMade({ name: name.trim(), token: res.token, device: kind === 'device' });
       setName('');
       void load();
     } catch (e) {
@@ -947,6 +974,7 @@ function AccessSection() {
           </button>
         </div>
       )}
+      {made?.device && <ConnectCode token={made.token} />}
       <div className="row">
         <label>
           New token for

@@ -324,6 +324,24 @@ public struct CalEvent: Codable, Identifiable, Hashable, Sendable {
     public var isReadOnly: Bool { source == .device }
     /// Every task this block is for.
     public var allTaskIds: [String] { taskId.map { [$0] } ?? taskIds }
+
+    public init(
+        id: String, title: String, notes: String = "", startAt: Date, endAt: Date, allDay: Bool = false,
+        taskId: String? = nil, source: EventSource = .local, projectId: String? = nil, taskIds: [String] = []
+    ) {
+        self.id = id
+        self.title = title
+        self.notes = notes
+        self.startAt = startAt
+        self.endAt = endAt
+        self.allDay = allDay
+        self.taskId = taskId
+        self.googleId = nil
+        self.externalId = nil
+        self.source = source
+        self.projectId = projectId
+        self.taskIds = taskIds
+    }
 }
 
 extension CalEvent {

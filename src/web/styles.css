@@ -1698,3 +1698,28 @@ label.inline input {
   width: 10ch;
   margin-left: 6px;
 }
+
+.connect-code {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  margin: 10px 0 14px;
+  padding: 12px;
+  border: 1px solid var(--line, rgba(127, 127, 127, 0.25));
+  border-radius: 12px;
+}
+.connect-code img {
+  flex: none;
+  border-radius: 8px;
+  background: #fff;
+  image-rendering: pixelated;
+}
+.connect-code p {
+  margin: 0 0 6px;
+}
+@media (max-width: 520px) {
+  .connect-code {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

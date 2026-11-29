@@ -48,6 +48,10 @@ targets:
         # Keychain group shared with the widget (see Shared/Keychain.swift).
         PlannerKeychainGroup: $(AppIdentifierPrefix)com.sidebyrner.planner.shared
         PlannerAppGroup: $(PLANNER_APP_GROUP)
+        # planner:// links: widgets open screens with them, and the web app's connect code.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.sidebyrner.planner
+            CFBundleURLSchemes: [planner]
         # iPhone: the current task block on the Lock Screen and in the Dynamic Island.
         NSSupportsLiveActivities: true
         LSApplicationCategoryType: public.app-category.productivity
@@ -105,6 +109,9 @@ targets:
         excludes: ["*.entitlements", "PlannerApp.swift", "MacExtras.swift", "Info.plist", "Assets.xcassets"]
       - Shared
       - SharedIntents
+      # The widget views, for the design gallery (WidgetGalleryTests).
+      - path: PlannerWidget
+        excludes: ["*.entitlements", "Info.plist", "PlannerWidgetBundle.swift", "LiveActivityWidget.swift"]
       - PlannerTests
     dependencies:
       - package: PlannerKit

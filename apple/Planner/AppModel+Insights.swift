@@ -156,15 +156,6 @@ extension AppModel {
 
     /// Days in a row, ending today (or yesterday if nothing's done yet today), with something done.
     func streak(now: Date = Date()) -> Int {
-        let calendar = Calendar.current
-        let doneDays = Set((state?.tasks ?? []).compactMap { $0.isDone ? $0.completedAt.map { calendar.startOfDay(for: $0) } : nil })
-        var day = calendar.startOfDay(for: now)
-        if !doneDays.contains(day) { day = calendar.date(byAdding: .day, value: -1, to: day) ?? day }
-        var count = 0
-        while doneDays.contains(day) {
-            count += 1
-            day = calendar.date(byAdding: .day, value: -1, to: day) ?? day
-        }
-        return count
+        DayMath.streak(tasks: state?.tasks ?? [], now: now)
     }
 }
