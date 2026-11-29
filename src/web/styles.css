@@ -619,8 +619,61 @@ button.slot:hover {
   z-index: 1;
 }
 
-button.block {
+button.block,
+.block[role='button'] {
   cursor: pointer;
+}
+
+.block.has-check {
+  padding-left: 26px;
+}
+
+.block-check {
+  position: absolute;
+  top: 3px;
+  left: 5px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.6);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.block-check:hover {
+  background: #fff;
+}
+
+.block.is-short .block-check {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.block.is-done {
+  opacity: 0.55;
+}
+
+.block.is-done .block-title {
+  text-decoration: line-through;
+}
+
+.block.is-done .block-check {
+  border-color: #1f8f4e;
+  background: #1f8f4e;
+  color: #fff;
+}
+
+.block.is-missed {
+  box-shadow: inset 0 0 0 2px var(--alert);
+}
+
+.block.is-unmarked {
+  opacity: 0.8;
 }
 
 .block.is-short {

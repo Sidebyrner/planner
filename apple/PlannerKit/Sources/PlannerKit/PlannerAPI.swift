@@ -104,10 +104,12 @@ public struct PlannerAPI: Sendable {
         return try await call("POST", "api/schedule/propose")
     }
 
-    /// Record how a task block went.
-    public func markBlock(id: String, _ outcome: BlockOutcome) async throws -> BlockMarkResult {
-        struct Body: Encodable { var outcome: BlockOutcome }
-        return try await call("POST", "api/events/\(id)/outcome", body: Body(outcome: outcome))
+    /// Record how a task block went. `nil` un-marks it (undoing a done). `finish` with
+    /// `.done` completes every task in the block, whatever estimate is left.
+    public func markBlock(id: String, _ outcome: BlockOutcome?, finish: Bool = false) async throws -> BlockMarkResult {
+        struct Body: Encodable { var outcome: String; var finish: Bool? }
+        let body = Body(outcome: outcome?.rawValue ?? "clear", finish: finish ? true : nil)
+        return try await call("POST", "api/events/\(id)/outcome", body: body)
     }
 
     public func applySchedule(_ blocks: [BlockBooking]) async throws -> [CalEvent] {

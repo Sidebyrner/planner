@@ -239,13 +239,25 @@ export function TaskDialog(props: {
 
 // ---- event
 
-export type EventDraft = { id?: string; title: string; startAt: string; endAt: string; notes: string; taskId: string | null; source: CalEvent['source']; allDay: boolean };
+export type EventDraft = {
+  id?: string;
+  title: string;
+  startAt: string;
+  endAt: string;
+  notes: string;
+  taskId: string | null;
+  taskIds?: string[];
+  outcome?: CalEvent['outcome'];
+  source: CalEvent['source'];
+  allDay: boolean;
+};
 
 export function EventDialog(props: {
   event: EventDraft;
   onSave: (patch: { title: string; startAt: string; endAt: string; notes: string }) => Promise<void>;
   onDelete: () => Promise<void>;
-  onDoneTask: () => Promise<void>;
+  /** How a task block went: done (finish its tasks), missed (find new time), or clear the mark. */
+  onMark: (outcome: 'done' | 'missed' | 'clear') => Promise<void>;
   onClose: () => void;
 }) {
   const { event } = props;
@@ -303,11 +315,22 @@ export function EventDialog(props: {
             </button>
           )}
           <span className="spacer" />
-          {event.taskId && (
-            <button type="button" className="btn" disabled={busy} onClick={() => run(props.onDoneTask)}>
-              Mark task done
-            </button>
-          )}
+          {!isNew && event.source === 'local' && (event.taskId || event.taskIds?.length) ? (
+            event.outcome ? (
+              <button type="button" className="btn" disabled={busy} onClick={() => run(() => props.onMark('clear'))}>
+                Undo {event.outcome === 'done' ? 'done' : 'missed'}
+              </button>
+            ) : (
+              <>
+                <button type="button" className="btn" disabled={busy} onClick={() => run(() => props.onMark('missed'))}>
+                  Missed
+                </button>
+                <button type="button" className="btn" disabled={busy} onClick={() => run(() => props.onMark('done'))}>
+                  {event.taskIds?.length ? 'Mark tasks done' : 'Mark task done'}
+                </button>
+              </>
+            )
+          ) : null}
           {event.source !== 'device' && (
             <button className="btn btn-primary" disabled={busy}>
               {isNew ? 'Add event' : 'Save changes'}

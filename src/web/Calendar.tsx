@@ -78,6 +78,8 @@ interface Props {
   onMoveEvent: (id: string, start: Date, minutes: number) => void;
   onDropTask: (taskId: string, start: Date, minutes: number) => void;
   onDropProposal: (p: ProposedBlock) => void;
+  /** Tick a task block off (finishing its tasks), or take the tick back. */
+  onToggleBlockDone: (e: CalEvent) => void;
 }
 
 export function Calendar(props: Props) {
@@ -233,13 +235,25 @@ export function Calendar(props: Props) {
                   const isTask = !!e.taskId || e.taskIds.length > 0;
                   const eProject = e.projectId ? props.projects.get(e.projectId) : undefined;
                   const lit = !!props.litTaskId && (e.taskId === props.litTaskId || e.taskIds.includes(props.litTaskId));
+                  const checkable = isTask && e.source === 'local' && it.height >= 24;
+                  const unmarked = isTask && e.source === 'local' && !e.outcome && Date.parse(e.endAt) <= now.getTime();
+                  const state = e.outcome === 'done' ? ' is-done' : e.outcome === 'missed' ? ' is-missed' : unmarked ? ' is-unmarked' : '';
+                  const status = e.outcome === 'done' ? ', done' : e.outcome === 'missed' ? ', missed' : unmarked ? ', did it happen?' : '';
                   return (
-                    <button
+                    <div
                       key={it.key}
-                      className={`block ${isTask ? 'is-task' : 'is-event'}${short ? ' is-short' : ''}${lit ? ' is-lit' : ''}${eProject ? ' has-project' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${e.title}, ${range}${status}`}
+                      className={`block ${isTask ? 'is-task' : 'is-event'}${short ? ' is-short' : ''}${lit ? ' is-lit' : ''}${eProject ? ' has-project' : ''}${checkable ? ' has-check' : ''}${state}`}
                       style={{ ...style, ...projectStyle(eProject) }}
+                      onKeyDown={(ev) => {
+                        if (ev.target !== ev.currentTarget || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+                        ev.preventDefault();
+                        props.onOpenEvent(e);
+                      }}
                       draggable={e.source !== 'device'}
-                      title={`${e.title}, ${range}`}
+                      title={`${e.title}, ${range}${status}`}
                       onDragStart={(ev) => {
                         const grabMin = ((ev.clientY - ev.currentTarget.getBoundingClientRect().top) / HOUR_H) * 60;
                         drag.current = { kind: 'event', id: e.id, minutes, grabMin };
@@ -254,9 +268,24 @@ export function Calendar(props: Props) {
                       onMouseLeave={() => isTask && props.onHoverTask(null)}
                       onClick={() => props.onOpenEvent(e)}
                     >
+                      {checkable && (
+                        <button
+                          className="block-check"
+                          aria-label={e.outcome === 'done' ? `Mark ${e.title} not done` : `Mark ${e.title} done`}
+                          aria-pressed={e.outcome === 'done'}
+                          title={e.outcome === 'done' ? 'Mark not done' : 'Mark done'}
+                          draggable={false}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            props.onToggleBlockDone(e);
+                          }}
+                        >
+                          {e.outcome === 'done' ? '✓' : ''}
+                        </button>
+                      )}
                       <span className="block-title">{e.title}</span>
-                      {!short && <span className="block-time">{range}</span>}
-                    </button>
+                      {!short && <span className="block-time">{e.outcome === 'missed' ? `${range} · missed` : range}</span>}
+                    </div>
                   );
                 })}
 

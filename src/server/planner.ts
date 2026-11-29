@@ -109,7 +109,7 @@ export class Planner {
     return task.status === 'waiting' ? this.store.setFollowUpState(task.id, { waitingSince: task.createdAt })! : task;
   }
 
-  async updateTask(id: string, patch: TaskInput): Promise<Task> {
+  async updateTask(id: string, patch: TaskInput, opts: { keepBlockId?: string } = {}): Promise<Task> {
     if ('projectId' in patch) this.checkProject(patch.projectId);
     const before = this.store.getTask(id);
     if (before && patch.status === 'waiting' && !patch.followUpAt && !before.followUpAt) {
@@ -124,7 +124,7 @@ export class Planner {
     if (task.status === 'done' && before.status !== 'done') this.repeat(task);
     if (RELEASES_TIME.has(task.status) && !RELEASES_TIME.has(before.status)) {
       // Finishing early, or handing it to someone else, gives the reserved time back.
-      await this.releaseBlocks(id, blocks.filter((b) => b.startAt > now));
+      await this.releaseBlocks(id, blocks.filter((b) => b.startAt > now && b.id !== opts.keepBlockId));
     } else if (task.title !== before.title) {
       for (const b of blocks.filter((b) => b.taskId === id)) await this.updateEvent(b.id, { title: task.title });
     }
@@ -292,39 +292,46 @@ export class Planner {
    * Record how a task block went.
    *  done: the block's time counts as work done. A one-task block takes its
    *    minutes off the task's estimate and completes the task once nothing is
-   *    left; a Quick batch completes all its tasks.
+   *    left; a Quick batch completes all its tasks. With `finish`, every task in
+   *    the block is completed whatever is left (ticking it off on the calendar);
+   *    the block itself stays as the record, other future blocks are released.
    *  missed: nothing was done. The block stays as a record and the tasks are
    *    proposed fresh time (not booked; apply_schedule books it).
+   *  clear: un-mark it. Undoes a done (gives the minutes back, reopens what it
+   *    finished) and forgets a missed.
    */
   async markBlock(
     id: string,
-    outcome: 'done' | 'missed',
+    outcome: 'done' | 'missed' | 'clear',
+    opts: { finish?: boolean } = {},
   ): Promise<{ block: CalEvent; tasks: Task[]; replan: ScheduleProposal | null }> {
     const block = this.store.getEvent(id);
     if (!block) throw new NotFound(`No event with id ${id}`);
     const ids = block.taskIds.length ? block.taskIds : block.taskId ? [block.taskId] : [];
     if (!ids.length) throw new Error('Only task blocks can be marked done or missed.');
-    if (block.outcome === outcome) throw new Error(`That block is already marked ${outcome}.`);
+    if (outcome === 'clear' && !block.outcome) throw new Error('That block is not marked yet.');
+    if (outcome !== 'clear' && block.outcome === outcome) throw new Error(`That block is already marked ${outcome}.`);
     const minutes = Math.round((Date.parse(block.endAt) - Date.parse(block.startAt)) / 60000);
-    this.store.updateEvent(id, { outcome });
+    this.store.updateEvent(id, { outcome: outcome === 'clear' ? null : outcome });
+    const keep = { keepBlockId: id };
 
     const tasks: Task[] = [];
     for (const taskId of ids) {
       const task = this.store.getTask(taskId);
       if (!task) continue;
       if (outcome === 'done') {
-        if (ids.length > 1) {
-          tasks.push(task.status === 'done' ? task : await this.updateTask(task.id, { status: 'done' }));
+        if (ids.length > 1 || opts.finish) {
+          tasks.push(task.status === 'done' ? task : await this.updateTask(task.id, { status: 'done' }, keep));
           continue;
         }
         const left = Math.max(0, task.estimateMin - minutes);
         tasks.push(
           left === 0 && task.status !== 'done'
-            ? await this.updateTask(task.id, { status: 'done' })
+            ? await this.updateTask(task.id, { status: 'done' }, keep)
             : this.store.updateTask(task.id, { estimateMin: Math.max(left, 5) })!,
         );
       } else {
-        // Re-marking a block that was "done": give the minutes back and reopen what it finished.
+        // Taking back a "done": give the minutes back and reopen what it finished.
         if (block.outcome === 'done') {
           if (task.status === 'done') await this.updateTask(task.id, { status: 'todo' });
           else if (ids.length === 1) this.store.updateTask(task.id, { estimateMin: task.estimateMin + minutes });

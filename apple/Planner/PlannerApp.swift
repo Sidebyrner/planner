@@ -28,7 +28,7 @@ struct PlannerApp: App {
                     model.calendarChanged()
                 }
         }
-        .commands { PlannerCommands(router: router) }
+        .commands { PlannerCommands(router: router, model: model) }
         #if os(macOS)
         .defaultSize(width: 1180, height: 760)
         #endif
@@ -49,6 +49,7 @@ struct PlannerApp: App {
 /// Menu-bar commands (Mac) and keyboard shortcuts (Mac and iPad) for adding and the routines.
 struct PlannerCommands: Commands {
     let router: Router
+    let model: AppModel
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -60,6 +61,9 @@ struct PlannerCommands: Commands {
                 .keyboardShortcut("b", modifiers: [.command, .option])
             Button("Add by Voice") { router.open(.voice) }
                 .keyboardShortcut("v", modifiers: [.command, .option])
+            Divider()
+            Button("Sync Now") { Task { await model.sync() } }
+                .keyboardShortcut("r")
         }
         #if os(macOS)
         CommandGroup(before: .sidebar) {

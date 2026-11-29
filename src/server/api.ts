@@ -237,10 +237,13 @@ export function apiRouter(planner: Planner, auth: Auth): Router {
   r.post('/events', h((req) => planner.createEvent(EventCreate.parse(req.body))));
   r.patch('/events/:id', h((req) => planner.updateEvent(String(req.params.id), EventPatch.parse(req.body))));
   r.delete('/events/:id', h((req) => planner.deleteEvent(String(req.params.id))));
-  // How a task block went: done takes its time off the estimate, missed proposes new time.
+  // How a task block went: done takes its time off the estimate (finish completes its tasks),
+  // missed proposes new time, clear un-marks it.
   r.post('/events/:id/outcome', h((req) => {
-    const { outcome } = z.object({ outcome: z.enum(['done', 'missed']) }).parse(req.body);
-    return planner.markBlock(String(req.params.id), outcome);
+    const { outcome, finish } = z
+      .object({ outcome: z.enum(['done', 'missed', 'clear']), finish: z.boolean().optional() })
+      .parse(req.body);
+    return planner.markBlock(String(req.params.id), outcome, { finish });
   }));
 
   r.post('/capture', h((req) => {

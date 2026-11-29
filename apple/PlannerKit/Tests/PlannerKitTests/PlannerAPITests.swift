@@ -121,4 +121,21 @@ final class PlannerAPITests: XCTestCase {
         XCTAssertEqual(blocks.first?["taskId"] as? String, "t1")
         XCTAssertEqual(blocks.first?["startAt"] as? String, "2026-11-23T13:00:00.000Z")
     }
+
+    func testMarkBlockSendsFinishAndClear() async throws {
+        let stub = StubTransport()
+        let block = Fixture.block(start: "2026-11-23T13:00:00Z", end: "2026-11-23T14:00:00Z")
+        stub.on("POST", "/api/events/b1/outcome") { _ in (200, #"{"block":\#(block),"tasks":[],"replan":null}"#) }
+        let api = PlannerAPI(baseURL: base, token: "t", transport: stub)
+
+        _ = try await api.markBlock(id: "b1", .done, finish: true)
+        var body = try stub.lastBody("POST", "/api/events/b1/outcome")
+        XCTAssertEqual(body["outcome"] as? String, "done")
+        XCTAssertEqual(body["finish"] as? Bool, true)
+
+        _ = try await api.markBlock(id: "b1", nil)
+        body = try stub.lastBody("POST", "/api/events/b1/outcome")
+        XCTAssertEqual(body["outcome"] as? String, "clear")
+        XCTAssertNil(body["finish"])
+    }
 }

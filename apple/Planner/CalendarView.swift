@@ -2,7 +2,8 @@ import PlannerKit
 import SwiftUI
 
 /// Week grid on the Mac, one day at a time on the iPhone. Proposed blocks are dashed;
-/// everything Planner owns is coloured by project. On the Mac, drag a Planner block to move it.
+/// everything Planner owns is coloured by project. Tick a task block to mark it done (and finish
+/// its task); right-click or long-press it for Missed and the rest. On the Mac, drag a Planner block to move it.
 struct CalendarView: View {
     @Environment(Router.self) private var router
     @Environment(AppModel.self) private var model
@@ -55,6 +56,7 @@ struct CalendarView: View {
                 eventProject: { model.projectFor($0) },
                 onTapProposed: { selectedProposal = $0 },
                 onTapEvent: { selectedEvent = $0 },
+                onMark: { event, outcome, finish in Task { await model.mark(event, outcome, finish: finish) } },
                 onMove: { event, start in Task { await model.move(event, to: start) } }
             )
         }
@@ -77,7 +79,7 @@ struct CalendarView: View {
                     Label("Plan", systemImage: "wand.and.stars")
                 }
                 .disabled(planning)
-                .keyboardShortcut("p")
+                .keyboardShortcut("p", modifiers: [.command, .shift])
                 .help("Propose time blocks for open tasks")
                 #if os(iOS)
                 Button { router.open(.newEvent()) } label: { Label("New Event", systemImage: "calendar.badge.plus") }
@@ -165,6 +167,9 @@ struct EventDetailView: View {
                         }
                     }
                 }
+                if event.isTaskBlock && event.source == .local {
+                    BlockOutcomeSection(event: model.event(id: event.id) ?? event)
+                }
                 if !event.notes.isEmpty {
                     Section("Notes") { Text(event.notes) }
                 }
@@ -206,6 +211,46 @@ struct EventDetailView: View {
     }
 }
 
+/// Done, Done for now, Missed, or take the mark back, for one task block.
+private struct BlockOutcomeSection: View {
+    @Environment(AppModel.self) private var model
+    let event: CalEvent
+    @State private var working = false
+
+    var body: some View {
+        Section {
+            if let outcome = event.outcome {
+                Label(outcome == .done ? "Marked done" : "Marked missed", systemImage: outcome == .done ? "checkmark.circle.fill" : "arrow.uturn.backward.circle")
+                    .foregroundStyle(outcome == .done ? .green : .orange)
+                Button("Undo") { mark(nil) }
+            } else {
+                Button { mark(.done, finish: true) } label: {
+                    Label(event.isBatch ? "Done: finish all its tasks" : "Done: task finished", systemImage: "checkmark.circle")
+                }
+                if !event.isBatch {
+                    Button { mark(.done) } label: { Label("Done for now: count the time", systemImage: "clock.badge.checkmark") }
+                }
+                Button { mark(.missed) } label: { Label("Missed: find new time", systemImage: "arrow.uturn.backward.circle") }
+            }
+        } header: {
+            Text("How it went")
+        } footer: {
+            if event.outcome == nil && !event.isBatch {
+                Text("Done for now takes the block's time off the estimate and keeps the task open.")
+            }
+        }
+        .disabled(working)
+    }
+
+    private func mark(_ outcome: BlockOutcome?, finish: Bool = false) {
+        working = true
+        Task {
+            await model.mark(event, outcome, finish: finish)
+            working = false
+        }
+    }
+}
+
 // MARK: - Grid
 
 private struct GridItemModel: Identifiable {
@@ -239,6 +284,8 @@ struct ScheduleGrid: View {
     var eventProject: (CalEvent) -> Project? = { _ in nil }
     var onTapProposed: (ProposedBlock) -> Void
     var onTapEvent: (CalEvent) -> Void
+    /// (block, outcome or nil to un-mark, finish its tasks)
+    var onMark: (CalEvent, BlockOutcome?, Bool) -> Void = { _, _, _ in }
     var onMove: (CalEvent, Date) -> Void = { _, _ in }
 
     private let hourHeight: CGFloat = 52
@@ -262,6 +309,7 @@ struct ScheduleGrid: View {
                                 eventProject: eventProject,
                                 onTapProposed: onTapProposed,
                                 onTapEvent: onTapEvent,
+                                onMark: onMark,
                                 onDrop: { event, dayOffset, minutes in
                                     let target = Calendar.current.date(byAdding: .day, value: dayOffset, to: event.startAt) ?? event.startAt
                                     onMove(event, target.addingTimeInterval(Double(minutes) * 60))
@@ -400,6 +448,7 @@ private struct DayColumn: View {
     let eventProject: (CalEvent) -> Project?
     var onTapProposed: (ProposedBlock) -> Void
     var onTapEvent: (CalEvent) -> Void
+    var onMark: (CalEvent, BlockOutcome?, Bool) -> Void
     /// (event, days moved, minutes moved within the day)
     var onDrop: (CalEvent, Int, Int) -> Void
     let columnIndex: Int
@@ -422,8 +471,9 @@ private struct DayColumn: View {
                 ForEach(items) { placed in
                     let width = (geo.size.width - 4) / CGFloat(placed.lanes)
                     let offset = dragging?.id == placed.id ? dragging!.offset : .zero
-                    block(placed.item, columnWidth: geo.size.width)
-                        .frame(width: max(width - 2, 0), height: max(height(placed.item), 18))
+                    let h = max(height(placed.item), 18)
+                    block(placed.item, columnWidth: geo.size.width, roomForCheck: h >= 24 && width >= 44)
+                        .frame(width: max(width - 2, 0), height: h)
                         .offset(x: 2 + CGFloat(placed.lane) * width + offset.width, y: y(placed.item.start) + offset.height)
                         .zIndex(dragging?.id == placed.id ? 1 : 0)
                 }
@@ -457,7 +507,7 @@ private struct DayColumn: View {
     }
 
     @ViewBuilder
-    private func block(_ item: GridItemModel, columnWidth: CGFloat) -> some View {
+    private func block(_ item: GridItemModel, columnWidth: CGFloat, roomForCheck: Bool) -> some View {
         switch item.kind {
         case .proposed(let p):
             let tint = project(p.projectId).tint
@@ -473,14 +523,33 @@ private struct DayColumn: View {
         case .event(let e):
             let proj = eventProject(e)
             let tint: Color = e.isTaskBlock ? proj.tint : (proj?.color.color ?? (e.source == .device ? .gray : .purple))
-            let view = label(e.title, start: e.startAt, end: e.endAt, caption: e.isBatch ? "Quick block" : e.isTaskBlock ? proj?.label ?? "Task block" : nil)
+            let checkable = e.isTaskBlock && e.source == .local
+            let past = e.endAt <= Date()
+            let caption = [
+                e.isBatch ? "Quick block" : e.isTaskBlock ? proj?.label ?? "Task block" : nil,
+                e.outcome == .missed ? "Missed" : nil,
+                checkable && past && e.outcome == nil ? "Did it happen?" : nil,
+            ].compactMap { $0 }
+            let view = HStack(alignment: .top, spacing: 0) {
+                if checkable && roomForCheck { checkbox(e, tint: tint) }
+                label(e.title, start: e.startAt, end: e.endAt, caption: caption.isEmpty ? nil : caption.joined(separator: " · "), struck: e.outcome == .done)
+            }
                 .background(tint.opacity(e.isTaskBlock ? 0.28 : 0.16), in: RoundedRectangle(cornerRadius: 6))
                 .overlay(alignment: .leading) {
                     Rectangle().fill(tint).frame(width: 3).clipShape(RoundedRectangle(cornerRadius: 1.5))
                 }
+                .overlay {
+                    if e.outcome == .missed { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.orange, lineWidth: 1.5) }
+                }
+                .opacity(e.outcome == .done ? 0.55 : checkable && past && e.outcome == nil ? 0.8 : 1)
                 .contentShape(Rectangle())
                 .onTapGesture { onTapEvent(e) }
+                .contextMenu { if checkable { markMenu(e) } }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityLabel(e, project: proj, caption: caption))
                 .accessibilityAddTraits(.isButton)
+                .accessibilityAction { onTapEvent(e) }
+                .accessibilityActions { if checkable { markMenu(e) } }
             #if os(macOS)
             if e.source == .local && !e.allDay {
                 view.gesture(
@@ -505,9 +574,50 @@ private struct DayColumn: View {
         }
     }
 
-    private func label(_ title: String, start: Date, end: Date, caption: String?) -> some View {
+    /// Tick to mark the block done and finish its task(s); tick again to take it back.
+    private func checkbox(_ e: CalEvent, tint: Color) -> some View {
+        let done = e.outcome == .done
+        return Button { onMark(e, done ? nil : .done, true) } label: {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(done ? Color.green : tint)
+                .frame(width: 22, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 3)
+        .padding(.top, 1)
+        .help(done ? "Mark not done" : "Mark done")
+    }
+
+    @ViewBuilder
+    private func markMenu(_ e: CalEvent) -> some View {
+        if e.outcome == .done {
+            Button { onMark(e, nil, false) } label: { Label("Mark Not Done", systemImage: "circle") }
+        } else {
+            Button { onMark(e, .done, true) } label: { Label(e.isBatch ? "Done: Finish All Tasks" : "Done: Task Finished", systemImage: "checkmark.circle") }
+            if !e.isBatch {
+                Button { onMark(e, .done, false) } label: { Label("Done for Now", systemImage: "clock.badge.checkmark") }
+            }
+        }
+        if e.outcome == .missed {
+            Button { onMark(e, nil, false) } label: { Label("Clear Missed", systemImage: "xmark.circle") }
+        } else if e.outcome == nil {
+            Button { onMark(e, .missed, false) } label: { Label("Missed: Find New Time", systemImage: "arrow.uturn.backward.circle") }
+        }
+    }
+
+    private func accessibilityLabel(_ e: CalEvent, project: Project?, caption: [String]) -> String {
+        var parts = [e.title, "\(Format.time(e.startAt)) to \(Format.time(e.endAt))"]
+        if let name = project?.label { parts.append(name) }
+        if e.outcome == .done { parts.append("Done") }
+        parts += caption.filter { $0 != project?.label }
+        return parts.joined(separator: ", ")
+    }
+
+    private func label(_ title: String, start: Date, end: Date, caption: String?, struck: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.caption.weight(.semibold)).lineLimit(2)
+            Text(title).font(.caption.weight(.semibold)).strikethrough(struck).lineLimit(2)
             Text([Format.time(start) + "–" + Format.time(end), caption].compactMap { $0 }.joined(separator: " · "))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
