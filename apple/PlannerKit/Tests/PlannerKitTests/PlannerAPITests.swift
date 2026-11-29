@@ -156,4 +156,26 @@ final class PlannerAPITests: XCTestCase {
         XCTAssertEqual(room.unscheduled.first?.reason, "Waits for “Buy paint”.")
         XCTAssertEqual(room.warnings, ["Over your limit."])
     }
+
+    func testMakeTaskFromEmailSendsFieldsAndKind() async throws {
+        let stub = StubTransport()
+        stub.on("POST", "/api/inbox/threads/t1/task") { _ in (200, Fixture.task) }
+        stub.on("POST", "/api/inbox/threads/t1/flag") { _ in (200, #"{"ok":true}"#) }
+        let api = PlannerAPI(baseURL: base, token: "t", transport: stub)
+        _ = try await api.makeTask(threadId: "t1", kind: .task, fields: .init(title: "Send quote", estimateMin: 15, projectId: "p1"))
+        let body = try stub.lastBody("POST", "/api/inbox/threads/t1/task")
+        XCTAssertEqual(body["kind"] as? String, "task")
+        XCTAssertEqual(body["title"] as? String, "Send quote")
+        XCTAssertEqual(body["estimateMin"] as? Int, 15)
+        XCTAssertEqual(body["projectId"] as? String, "p1")
+        XCTAssertNil(body["dueAt"])
+        try await api.flag(threadId: "t1", flagged: true)
+        XCTAssertEqual(try stub.lastBody("POST", "/api/inbox/threads/t1/flag")["flagged"] as? Bool, true)
+
+        let thread = try PlannerJSON.decoder().decode(InboxThread.self, from: Data(#"{"id":"t1","subject":"Quote","snippet":"","lastAt":"2026-11-23T12:00:00.000Z","unread":false,"messageCount":1,"flagged":true,"taskId":"x","lastFromMe":false}"#.utf8))
+        XCTAssertTrue(thread.isFlagged)
+        XCTAssertEqual(thread.taskId, "x")
+        let old = try PlannerJSON.decoder().decode(InboxThread.self, from: Data(#"{"id":"t1","subject":"Quote","snippet":"","lastAt":"2026-11-23T12:00:00.000Z","unread":false,"messageCount":1}"#.utf8))
+        XCTAssertFalse(old.isFlagged)
+    }
 }

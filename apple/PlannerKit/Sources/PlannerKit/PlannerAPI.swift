@@ -203,9 +203,44 @@ public struct PlannerAPI: Sendable {
 
     public enum ThreadTaskKind: String, Encodable, Sendable { case task, followup }
 
-    public func makeTask(threadId: String, kind: ThreadTaskKind) async throws -> PlannerTask {
-        struct Body: Encodable { var kind: ThreadTaskKind }
-        return try await call("POST", "api/inbox/threads/\(threadId)/task", body: Body(kind: kind))
+    /// What a task made from an email can carry; anything nil comes from the email itself.
+    public struct EmailTaskFields: Encodable, Hashable, Sendable {
+        public var title: String?
+        public var notes: String?
+        public var dueAt: Date?
+        public var estimateMin: Int?
+        public var priority: Int?
+        public var projectId: String?
+
+        public init(title: String? = nil, notes: String? = nil, dueAt: Date? = nil, estimateMin: Int? = nil, priority: Int? = nil, projectId: String? = nil) {
+            self.title = title
+            self.notes = notes
+            self.dueAt = dueAt
+            self.estimateMin = estimateMin
+            self.priority = priority
+            self.projectId = projectId
+        }
+    }
+
+    /// A task from an email thread, linked back to it (the email stays in the inbox).
+    public func makeTask(threadId: String, kind: ThreadTaskKind, fields: EmailTaskFields = EmailTaskFields()) async throws -> PlannerTask {
+        struct Body: Encodable {
+            var kind: ThreadTaskKind
+            var fields: EmailTaskFields
+            func encode(to encoder: Encoder) throws {
+                try fields.encode(to: encoder)
+                var c = encoder.container(keyedBy: Key.self)
+                try c.encode(kind, forKey: .kind)
+            }
+            enum Key: String, CodingKey { case kind }
+        }
+        return try await call("POST", "api/inbox/threads/\(threadId)/task", body: Body(kind: kind, fields: fields))
+    }
+
+    /// Stars (or unstars) a thread in Gmail. A starred thread becomes a task.
+    public func flag(threadId: String, flagged: Bool) async throws {
+        struct Body: Encodable { var flagged: Bool }
+        _ = try await call("POST", "api/inbox/threads/\(threadId)/flag", body: Body(flagged: flagged), as: OK.self)
     }
 
     private struct OK: Decodable {}

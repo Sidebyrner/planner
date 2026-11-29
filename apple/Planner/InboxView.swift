@@ -112,6 +112,18 @@ private struct PersonRow: View {
                     Text(person.name.isEmpty ? person.email : person.name)
                         .font(.body.weight(person.unread > 0 ? .bold : .semibold))
                         .lineLimit(1)
+                    if person.threads.contains(where: \.isFlagged) {
+                        Image(systemName: "star.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .accessibilityLabel("Starred")
+                    }
+                    if person.threads.contains(where: { $0.taskId != nil }) {
+                        Image(systemName: "checklist")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Has a task")
+                    }
                     Spacer(minLength: 4)
                     Text(Format.relative(person.lastAt)).font(.caption).foregroundStyle(.secondary)
                 }

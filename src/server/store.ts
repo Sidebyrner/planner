@@ -131,6 +131,8 @@ export const DEFAULT_SETTINGS: Settings = {
   bufferMinEventMin: 120,
   breaks: [],
   dailyCapMin: 0,
+  gmailCapture: { starred: true, label: true },
+  gmailLabel: 'Planner',
   rebookAfterHours: 0,
   workHours: [],
   busyMatch: [],

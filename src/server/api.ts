@@ -64,6 +64,17 @@ const taskFields = {
   noSplit: z.boolean(),
 };
 const TaskCreate = z.object(taskFields).partial().required({ title: true });
+export const EmailTask = z.object({
+  kind: z.enum(['task', 'followup']).default('task'),
+  title: z.string().trim().min(1).max(300).optional(),
+  notes: z.string().max(5000).optional(),
+  dueAt: when.nullable().optional(),
+  estimateMin: z.number().int().min(5).max(24 * 60).optional(),
+  priority: z.number().int().min(1).max(3).optional(),
+  projectId: z.string().nullable().optional(),
+  checklist: z.array(z.string().trim().min(1).max(300)).max(100).optional(),
+  waitingOn: z.string().trim().min(1).max(100).optional(),
+});
 const TaskPatch = z.object(taskFields).partial();
 
 const eventFields = {
@@ -135,6 +146,8 @@ export const SettingsPatch = z
     rebookAfterHours: z.number().int().min(0).max(72),
     breaks: z.array(WindowSchema).max(14),
     dailyCapMin: z.number().int().min(0).max(24 * 60),
+    gmailCapture: z.object({ starred: z.boolean(), label: z.boolean() }),
+    gmailLabel: z.string().trim().min(1).max(60),
   })
   .partial();
 
@@ -406,8 +419,18 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
     await inbox.archive(threadId(req));
     return { ok: true };
   }));
-  r.post('/inbox/threads/:id/task', h((req) =>
-    inbox.makeTask(threadId(req), z.object({ kind: z.enum(['task', 'followup']) }).parse(req.body).kind)));
+  // An email to a task, linked back to it; the fields override what's taken from the email.
+  r.post('/inbox/threads/:id/task', h((req) => {
+    const { kind, ...fields } = EmailTask.parse(req.body);
+    return inbox.makeTask(threadId(req), kind, fields);
+  }));
+  r.post('/inbox/threads/:id/flag', h(async (req) => {
+    await inbox.flag(threadId(req), z.object({ flagged: z.boolean() }).parse(req.body).flagged);
+    return { ok: true };
+  }));
+  r.post('/inbox/threads/:id/draft', h((req) => inbox.draft(threadId(req), z.object({ text: z.string().trim().min(1).max(20000) }).parse(req.body).text)));
+  // Look for starred and labelled email now, instead of at the next two-minute check.
+  r.post('/inbox/capture', h(async () => ({ tasks: await planner.captureEmailIfDue(new Date(), 0) })));
 
   r.post('/google/sync', h(async () => {
     await planner.sync();

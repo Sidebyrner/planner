@@ -15,6 +15,8 @@ struct ConversationView: View {
     @State private var sending = false
     @State private var sentToast = false
     @State private var madeTask: String?
+    @State private var makingTask = false
+    @State private var openTask: PlannerTask?
     @FocusState private var composing: Bool
 
     private var tasks: [PlannerTask] { model.tasks(for: person) }
@@ -87,6 +89,14 @@ struct ConversationView: View {
         }
         .animation(.planner, value: madeTask)
         .task { await load() }
+        .sheet(isPresented: $makingTask) {
+            if let thread = replyThread {
+                EmailTaskSheet(threadId: thread.id, subject: thread.subject, from: person.name.isEmpty ? person.email : person.name) { task in
+                    flash(task.isWaiting ? "Waiting on \(Nudge.firstName(person.name))" : "Task added")
+                }
+            }
+        }
+        .sheet(item: $openTask) { TaskDetailView(task: $0) }
         // A chat gets the whole screen: no tab bar or floating buttons over the reply bar.
         .onAppear { router.chromeHidden = true }
         .onDisappear { router.chromeHidden = false }
@@ -128,10 +138,21 @@ struct ConversationView: View {
                 .padding(12)
                 .cardSurface(cornerRadius: 16)
             }
+            if let linked = linkedTask {
+                Button { openTask = linked } label: {
+                    Label("Task: \(linked.title)", systemImage: "checklist.checked")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+            }
             FlowLayout(spacing: 8) {
                 if let thread = replyThread {
-                    chip("Make task", "checklist") {
-                        if await model.makeTask(threadId: thread.id, kind: .task) != nil { flash("Task added") }
+                    chip("Make task", "checklist") { makingTask = true }
+                    chip(currentThread?.isFlagged == true ? "Unstar" : "Star", currentThread?.isFlagged == true ? "star.slash" : "star") {
+                        await model.flag(threadId: thread.id, !(currentThread?.isFlagged ?? false))
+                        flash(currentThread?.isFlagged == true ? "Starred: it becomes a task" : "Star removed")
                     }
                     if followUp == nil {
                         chip("Wait for reply", "hourglass") {
@@ -146,6 +167,18 @@ struct ConversationView: View {
             }
         }
         .padding(.bottom, 6)
+    }
+
+    /// The newest thread as the inbox list has it (star, linked task).
+    private var currentThread: InboxThread? {
+        guard let id = replyThread?.id else { return nil }
+        return model.person(withThread: id)?.threads.first { $0.id == id } ?? person.threads.first { $0.id == id }
+    }
+
+    /// An open task made from any of this person's threads.
+    private var linkedTask: PlannerTask? {
+        let ids = (model.person(withThread: person.threads.first?.id ?? "") ?? person).threads.compactMap(\.taskId)
+        return ids.lazy.compactMap { model.task(id: $0) }.first
     }
 
     private func chip(_ title: String, _ symbol: String, action: @escaping () async -> Void) -> some View {

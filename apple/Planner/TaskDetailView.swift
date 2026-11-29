@@ -5,6 +5,7 @@ import SwiftUI
 struct TaskDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     let task: PlannerTask
 
     @State private var confirmingDelete = false
@@ -32,6 +33,7 @@ struct TaskDetailView: View {
     @State private var minChunk: Int
     @State private var noSplit: Bool
     @State private var saving = false
+    @State private var emailPerson: InboxPerson?
 
     init(task: PlannerTask) {
         self.task = task
@@ -230,6 +232,25 @@ struct TaskDetailView: View {
                         .frame(minHeight: 90)
                 }
 
+                if task.source == "gmail", let threadId = task.externalRef {
+                    Section {
+                        Button {
+                            Task {
+                                if model.person(withThread: threadId) == nil { await model.loadInbox() }
+                                if let person = model.person(withThread: threadId) {
+                                    emailPerson = person
+                                } else if let url = URL(string: "https://mail.google.com/mail/#all/\(threadId)") {
+                                    openURL(url)
+                                }
+                            }
+                        } label: {
+                            Label("Open Email", systemImage: "envelope")
+                        }
+                    } footer: {
+                        Text("Made from an email. Finishing the task takes its star or Planner label off in Gmail.")
+                    }
+                }
+
                 Section {
                     Button("Delete Task", role: .destructive) { confirmingDelete = true }
                         .confirmationDialog("Delete “\(task.title)”?", isPresented: $confirmingDelete, titleVisibility: .visible) {
@@ -262,6 +283,17 @@ struct TaskDetailView: View {
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 560)
         #endif
+        .sheet(item: $emailPerson) { person in
+            NavigationStack {
+                ConversationView(person: person)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Done") { emailPerson = nil } }
+                    }
+            }
+            #if os(macOS)
+            .frame(minWidth: 520, minHeight: 600)
+            #endif
+        }
     }
 
     private func addLink() {

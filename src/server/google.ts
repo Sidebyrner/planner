@@ -328,8 +328,35 @@ export class Gmail extends GoogleAccount {
     return this.request('POST', '/messages/send', { raw, threadId });
   }
 
-  async modifyThread(id: string, removeLabelIds: string[]): Promise<void> {
-    await this.request('POST', `/threads/${encodeURIComponent(id)}/modify`, { removeLabelIds });
+  async modifyThread(id: string, removeLabelIds: string[], addLabelIds: string[] = []): Promise<void> {
+    await this.request('POST', `/threads/${encodeURIComponent(id)}/modify`, { removeLabelIds, addLabelIds });
+  }
+
+  /** Saves a reply as a draft in the thread, for the user to look over and send from Gmail. */
+  async createDraft(raw: string, threadId: string): Promise<{ id: string }> {
+    const draft = await this.request('POST', '/drafts', { message: { raw, threadId } });
+    return { id: String(draft.id) };
+  }
+
+  /**
+   * The id of the label called `name`, made if it doesn't exist yet (so it's there to pick in
+   * Gmail). Remembered until the name changes.
+   */
+  async labelId(name: string): Promise<string> {
+    const saved = this.store.getValue<{ name: string; id: string }>('gmail_label');
+    if (saved && saved.name === name) return saved.id;
+    const list = await this.get('/labels');
+    let label = (list.labels ?? []).find((l: any) => String(l.name).toLowerCase() === name.toLowerCase());
+    if (!label) {
+      label = await this.request('POST', '/labels', { name, labelListVisibility: 'labelShow', messageListVisibility: 'show' });
+    }
+    this.store.setValue('gmail_label', { name, id: String(label.id) });
+    return String(label.id);
+  }
+
+  /** The capture label's id if it has been looked up already (no network). */
+  get knownLabelId(): string | null {
+    return this.store.getValue<{ name: string; id: string }>('gmail_label')?.id ?? null;
   }
 
   /** The newest email from `email` received after `since`, if any. */

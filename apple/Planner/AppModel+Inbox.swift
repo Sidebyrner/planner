@@ -105,10 +105,10 @@ extension AppModel {
     }
 
     @discardableResult
-    func makeTask(threadId: String, kind: PlannerAPI.ThreadTaskKind) async -> PlannerTask? {
+    func makeTask(threadId: String, kind: PlannerAPI.ThreadTaskKind, fields: PlannerAPI.EmailTaskFields = .init()) async -> PlannerTask? {
         guard let api = engine?.api else { return nil }
         do {
-            let task = try await api.makeTask(threadId: threadId, kind: kind)
+            let task = try await api.makeTask(threadId: threadId, kind: kind, fields: fields)
             await sync()
             await inbox.load(api, force: true)
             return task
@@ -116,5 +116,21 @@ extension AppModel {
             inbox.error = error.localizedDescription
             return nil
         }
+    }
+
+    /// Stars or unstars a thread (a starred one becomes a task within a couple of minutes).
+    func flag(threadId: String, _ flagged: Bool) async {
+        guard let api = engine?.api else { return }
+        do {
+            try await api.flag(threadId: threadId, flagged: flagged)
+            await inbox.load(api, force: true)
+        } catch {
+            inbox.error = error.localizedDescription
+        }
+    }
+
+    /// The person whose inbox thread this is, if it's in the loaded inbox.
+    func person(withThread threadId: String) -> InboxPerson? {
+        inbox.people.first { $0.threads.contains { $0.id == threadId } }
     }
 }
