@@ -117,9 +117,8 @@ final class AppModel {
 
     init(calendarStore: CalendarStore? = nil, cache: PlannerCache? = nil) {
         self.calendarStore = calendarStore ?? EventKitCalendarStore()
-        self.cache = cache
-            ?? (try? PlannerCache.standard())
-            ?? PlannerCache(directory: FileManager.default.temporaryDirectory.appending(path: "Planner"))
+        // In the App Group, so the widget and share extension see the same state and outbox.
+        self.cache = cache ?? SharedStore.cache()
         self.serverURL = UserDefaults.standard.string(forKey: Keys.server) ?? ""
         var storedToken = SharedCredentials.token ?? ""
         // Keep the shared copy of the address current for Siri and the widget.
@@ -210,6 +209,23 @@ final class AppModel {
             syncError = Outbox.isOffline(error) ? "Can't reach the Planner server. Changes you make are kept and sent when it's back." : error.localizedDescription
         }
         refreshCalendarInfo()
+        publish()
+    }
+
+    /// Widgets, controls and the Live Activity follow the state the app shows.
+    func publish() {
+        if let state { try? cache.saveState(state) }
+        SharedStore.reloadWidgets()
+        #if os(iOS)
+        LiveActivities.update(block: PlannerActions.currentBlock(in: state, soon: 10), model: self)
+        #endif
+    }
+
+    /// Changes made outside this window (widget, Live Activity, Siri): show them, then sync.
+    func reloadFromCache() async {
+        if let cached = engine?.cachedStateWithPending() { state = cached }
+        pendingChanges = engine?.outbox.count ?? 0
+        await sync()
     }
 
     /// Make this device the calendar bridge in place of the one the server has.
@@ -256,6 +272,7 @@ final class AppModel {
         let saved = state
         change(&next)
         state = next
+        publish()
         return saved
     }
 
@@ -325,6 +342,22 @@ final class AppModel {
         await send(.updateTask(id: task.id, patch: TaskPatch(status: task.isDone ? .todo : .done)))
     }
 
+    // MARK: Focus
+
+    /// Projects a Focus filter (Settings > Focus > Planner) limits the lists to, if one is on.
+    private(set) var focus: SharedStore.Focus? = SharedStore.focus
+
+    func refreshFocus() {
+        let current = SharedStore.focus
+        if current != focus { focus = current }
+    }
+
+    /// A task block or task the Focus filter hides.
+    func hiddenByFocus(_ task: PlannerTask) -> Bool {
+        guard let focus else { return false }
+        return !focus.shows(task.projectId)
+    }
+
     /// A task someone asked to delete, waiting for them to confirm (see ContentView).
     var taskToDelete: PlannerTask?
 
@@ -383,7 +416,7 @@ final class AppModel {
     var openTasks: [PlannerTask] {
         // Waiting tasks have their own list. A repeating task in its lead time (a bill not due
         // for weeks) stays out of sight.
-        (state?.tasks ?? []).filter { $0.status == .todo && !$0.isUpcoming() }.sorted { a, b in
+        (state?.tasks ?? []).filter { $0.status == .todo && !$0.isUpcoming() && !hiddenByFocus($0) }.sorted { a, b in
             switch (a.dueAt, b.dueAt) {
             case let (x?, y?) where x != y: return x < y
             case (.some, nil): return true
@@ -518,7 +551,7 @@ final class AppModel {
     }
 
     var waitingTasks: [PlannerTask] {
-        (state?.tasks ?? []).filter(\.isWaiting).sorted { ($0.followUpAt ?? .distantFuture) < ($1.followUpAt ?? .distantFuture) }
+        (state?.tasks ?? []).filter { $0.isWaiting && !hiddenByFocus($0) }.sorted { ($0.followUpAt ?? .distantFuture) < ($1.followUpAt ?? .distantFuture) }
     }
 
     func tasks(for event: CalEvent) -> [PlannerTask] {

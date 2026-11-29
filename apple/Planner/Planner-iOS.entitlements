@@ -2,10 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Shares the server address and device token with the widget extension. -->
+	<!-- Shares the server address and device token with the widget and share extension. -->
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)com.sidebyrner.planner.shared</string>
+	</array>
+	<!-- Shares the cached state and outbox with them (Shared/SharedStore.swift). -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>$(PLANNER_APP_GROUP)</string>
 	</array>
 </dict>
 </plist>

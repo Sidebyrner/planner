@@ -73,7 +73,21 @@ struct PlannerWindow: View {
                     await model.syncIfStale(olderThan: 240)
                 }
             }
+            // Back in front: pick up what changed outside the app and any sheet a control asked for.
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                guard phase == .active else { return }
+                model.refreshFocus()
+                if SharedStore.pendingSheet == "quickAdd" {
+                    SharedStore.pendingSheet = nil
+                    router.open(.newTask)
+                }
+            }
             .onAppear {
+                // Widget and Live Activity buttons that run in the app show up straight away.
+                PlannerActions.afterChange = { [weak model] in
+                    model?.refreshFocus()
+                    await model?.reloadFromCache()
+                }
                 NotificationHandler.shared.attach(model: model, router: router)
                 #if os(macOS)
                 ServicesProvider.register(model: model)

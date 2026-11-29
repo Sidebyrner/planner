@@ -25,6 +25,17 @@ public struct PlannerCache: Sendable {
     public func loadOutbox() -> [PendingChange] { load("outbox.json") ?? [] }
     public func saveOutbox(_ outbox: [PendingChange]) throws { try save(outbox, "outbox.json") }
 
+    /// Adds a change to the outbox on disk. The app, its widget and the share extension all
+    /// write here, so each reads the file fresh rather than keeping a copy.
+    public func enqueue(_ change: PendingChange) {
+        try? saveOutbox(loadOutbox() + [change])
+    }
+
+    /// Takes a sent (or refused) change out of the outbox, leaving any added meanwhile.
+    public func dequeue(_ id: UUID) {
+        try? saveOutbox(loadOutbox().filter { $0.id != id })
+    }
+
     private func load<T: Decodable>(_ name: String) -> T? {
         guard let data = try? Data(contentsOf: directory.appending(path: name)) else { return nil }
         return try? PlannerJSON.decoder().decode(T.self, from: data)

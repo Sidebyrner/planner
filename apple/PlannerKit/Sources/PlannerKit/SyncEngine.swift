@@ -73,8 +73,9 @@ public final class SyncEngine {
     var now: () -> Date
 
     public private(set) var ledger: BlockLedger
-    /// Changes waiting for the server, oldest first.
-    public private(set) var outbox: [PendingChange]
+    /// Changes waiting for the server, oldest first. Read from disk each time: the widget and
+    /// share extension add to it too.
+    public var outbox: [PendingChange] { cache.loadOutbox() }
     private var inFlight: Task<Report, Error>?
 
     public init(api: PlannerAPI, calendar: CalendarStore, cache: PlannerCache, options: Options = Options(), now: @escaping () -> Date = Date.init) {
@@ -84,7 +85,6 @@ public final class SyncEngine {
         self.options = options
         self.now = now
         self.ledger = cache.loadLedger()
-        self.outbox = cache.loadOutbox()
     }
 
     /// The last saved state with the changes still waiting applied on top.
@@ -96,14 +96,13 @@ public final class SyncEngine {
 
     /// Keeps a change to send on the next sync.
     public func enqueue(_ change: PendingChange) {
-        outbox.append(change)
-        try? cache.saveOutbox(outbox)
+        cache.enqueue(change)
     }
 
     /// Sends waiting changes in order. Stops (throwing) at the first one that can't reach
     /// the server, so order is kept; drops any the server refuses.
     private func flushOutbox(into report: inout Report) async throws {
-        while let change = outbox.first {
+        while let change = cache.loadOutbox().first {
             do {
                 try await api.send(change)
                 report.changesSent += 1
@@ -113,8 +112,7 @@ public final class SyncEngine {
                 // Offline, signed out, wrong address or a server fault: keep it and try again later.
                 throw error
             }
-            outbox.removeFirst()
-            try? cache.saveOutbox(outbox)
+            cache.dequeue(change.id)
         }
     }
 

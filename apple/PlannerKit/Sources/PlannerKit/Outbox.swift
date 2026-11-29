@@ -10,6 +10,8 @@ public struct PendingChange: Codable, Hashable, Sendable, Identifiable {
         case markBlock(id: String, outcome: BlockOutcome?, finish: Bool)
         /// A typed or spoken line, read by the server once it arrives.
         case capture(text: String)
+        /// A task with its fields set already (from the share sheet, a dropped link).
+        case createTask(draft: TaskDraft)
     }
 
     public var id: UUID
@@ -60,8 +62,8 @@ public enum Outbox {
                     state.tasks[j].completedAt = now
                 }
             }
-        case .capture:
-            break // Only the server can read the line; it shows up after the next sync.
+        case .capture, .createTask:
+            break // New tasks get their id from the server; they show up after the next sync.
         }
     }
 }
@@ -101,6 +103,8 @@ extension PlannerAPI {
             return try await markBlock(id: id, outcome, finish: finish)
         case let .capture(text):
             _ = try await capture(text)
+        case let .createTask(draft):
+            _ = try await createTask(draft)
         }
         return nil
     }
