@@ -13,7 +13,8 @@ const task = (p: Partial<Task>): Task => ({
   dueAt: null, createdAt: `2026-11-20T00:00:0${n % 10}Z`, completedAt: null,
   projectId: null, checklist: [], waitingOn: null, followUpAt: null,
   links: [], contact: null, source: null, externalRef: null, recurrence: null, seriesId: null, showFrom: null,
-  waitingSince: null, repliedAt: null, replySnippet: null, ...p,
+  waitingSince: null, repliedAt: null, replySnippet: null,
+  pinnedAt: null, afterTaskId: null, minChunkMin: null, noSplit: false, actualMin: 0, ...p,
 });
 const event = (startAt: string, endAt: string, p: Partial<CalEvent> = {}): CalEvent => ({
   id: `e${++n}`, title: 'Meeting', notes: '', startAt, endAt, allDay: false, taskId: null, googleId: null, externalId: null,
@@ -239,5 +240,55 @@ describe('busyMatch', () => {
     expect(open.length).toBeGreaterThan(0);
     const blocked = findFreeSlots([trip], { ...settings, busyMatch: ['trip'] }, { from: now, to: new Date('2026-11-24T05:00:00Z') });
     expect(blocked).toEqual([]);
+  });
+});
+
+describe('task rules', () => {
+  it('books a pinned task exactly where it was put, even outside working hours', () => {
+    const t = task({ estimateMin: 45, pinnedAt: '2026-11-24T12:00:00Z' }); // 7 AM EST
+    const { blocks } = proposeSchedule({ tasks: [t], events: [], settings, now });
+    expect(blocks).toEqual([expect.objectContaining({ taskId: t.id, startAt: '2026-11-24T12:00:00.000Z', endAt: '2026-11-24T12:45:00.000Z' })]);
+  });
+
+  it('starts a task only after the one it waits on, even when that one is less urgent', () => {
+    const first = task({ title: 'Buy paint', estimateMin: 60 });
+    const second = task({ title: 'Paint the hall', estimateMin: 60, afterTaskId: first.id, dueAt: '2026-11-25T22:00:00Z' });
+    const { blocks } = proposeSchedule({ tasks: [second, first], events: [], settings, now });
+    const a = blocks.find((b) => b.taskId === first.id)!;
+    const b = blocks.find((b) => b.taskId === second.id)!;
+    expect(Date.parse(b.startAt)).toBeGreaterThanOrEqual(Date.parse(a.endAt));
+  });
+
+  it('leaves a task unscheduled, saying why, while what it waits on is with someone else', () => {
+    const first = task({ title: 'Quote from Ryan', status: 'waiting', waitingOn: 'Ryan' });
+    const second = task({ title: 'Order produce', afterTaskId: first.id });
+    const r = proposeSchedule({ tasks: [first, second], events: [], settings, now });
+    expect(r.blocks).toEqual([]);
+    expect(r.unscheduled[0]).toMatchObject({ taskId: second.id, reason: expect.stringContaining('Ryan') });
+  });
+
+  it('never splits a no-split task, and keeps chunks at least its minimum', () => {
+    const meeting = event('2026-11-23T16:00:00Z', '2026-11-23T17:00:00Z'); // 11-12
+    const whole = task({ estimateMin: 180, noSplit: true });
+    const r = proposeSchedule({ tasks: [whole], events: [meeting], settings: { ...settings, maxBlockMin: 120 }, now });
+    expect(r.blocks).toHaveLength(1);
+    expect(minutes(r.blocks[0])).toBe(180);
+    const chunky = task({ estimateMin: 120, minChunkMin: 90 });
+    const c = proposeSchedule({ tasks: [chunky], events: [event('2026-11-23T15:00:00Z', '2026-11-23T16:00:00Z')], settings, now });
+    expect(c.blocks.every((b) => minutes(b) >= 90 || minutes(b) === 120)).toBe(true);
+  });
+
+  it('keeps breaks free', () => {
+    const lunch = { ...settings, breaks: [{ days: [1, 2, 3, 4, 5], start: '09:00', end: '10:00' }] };
+    const { blocks } = proposeSchedule({ tasks: [task({ estimateMin: 60 })], events: [], settings: lunch, now });
+    expect(blocks[0].startAt).toBe('2026-11-23T15:00:00.000Z'); // 10:00 EST
+  });
+
+  it('stops at the daily cap and warns about days already over it', () => {
+    const capped = { ...settings, dailyCapMin: 120 };
+    const booked = event('2026-11-23T14:00:00Z', '2026-11-23T17:00:00Z', { taskId: 'old' }); // 3 h of task blocks Monday
+    const r = proposeSchedule({ tasks: [task({ estimateMin: 60 })], events: [booked], settings: capped, now });
+    expect(r.blocks[0].startAt.slice(0, 10)).toBe('2026-11-24');
+    expect(r.warnings?.[0]).toMatch(/over your 2 h a day/);
   });
 });

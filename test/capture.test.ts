@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseCapture } from '../src/server/capture.js';
+import { parseCapture, parseCaptureLines } from '../src/server/capture.js';
 import type { Project } from '../src/shared/types.js';
 
 // Friday 2026-11-20, 10:00 in New York
@@ -110,5 +110,56 @@ describe('parseCapture waiting-on lines', () => {
 
   it('keeps an explicit #tag over the subject', () => {
     expect(t('waiting on Matt re: Salude content #mr-backsplash check Wed')).toMatchObject({ projectId: 'mrb' });
+  });
+});
+
+describe('repeats, start dates and steps', () => {
+  it('reads "every Monday and Thursday" as a weekly repeat, first due on the next one', () => {
+    expect(p('Water the plants every Monday and Thursday')).toMatchObject({
+      kind: 'task',
+      title: 'Water the plants',
+      recurrence: { freq: 'weekly', byDay: [1, 4] },
+      dueAt: '2026-11-24T04:59:00.000Z', // Monday 23rd, end of day, New York
+    });
+  });
+
+  it('reads daily, every other week and monthly on the 15th', () => {
+    expect(p('Stand-up notes daily').recurrence).toEqual({ freq: 'daily' });
+    expect(p('Payroll every other week').recurrence).toEqual({ freq: 'weekly', interval: 2 });
+    expect(p('Pay rent monthly on the 1st')).toMatchObject({ title: 'Pay rent', recurrence: { freq: 'monthly', byMonthDay: [1] } });
+    expect(p('Invoice clients every 15th').recurrence).toEqual({ freq: 'monthly', byMonthDay: [15] });
+    expect(p('Inventory every weekday').recurrence).toEqual({ freq: 'weekly', byDay: [1, 2, 3, 4, 5] });
+  });
+
+  it('keeps an explicit date as the first due date of a repeat', () => {
+    expect(p('Review budget every week by Tuesday')).toMatchObject({ recurrence: { freq: 'weekly' }, dueAt: '2026-11-25T04:59:00.000Z' });
+  });
+
+  it('reads "start Tuesday" as when the task shows up, not when it is due', () => {
+    expect(p('Prep the holiday menu start Tuesday by Thursday')).toMatchObject({
+      title: 'Prep the holiday menu',
+      showFrom: '2026-11-24T05:00:00.000Z',
+      dueAt: '2026-11-27T04:59:00.000Z',
+    });
+  });
+
+  it('makes a single ! high priority', () => {
+    expect(p('Fix the walk-in !').priority).toBe(3);
+    expect(p('Fix the walk-in p2').priority).toBe(2);
+  });
+
+  it('flags a #tag one letter off an existing project', () => {
+    const projects = [{ id: 'k', name: 'Kitchen', tag: 'kitchen', archived: false }] as Project[];
+    expect(parseCapture('Order knives #kitchn', { ...opts, projects })).toMatchObject({ newProject: 'kitchn', didYouMean: 'kitchen' });
+    expect(parseCapture('Order knives #garden', { ...opts, projects }).didYouMean).toBeUndefined();
+  });
+});
+
+describe('parseCaptureLines', () => {
+  it('reads each line, with "- " lines as steps of the task above', () => {
+    const items = parseCaptureLines('Deep clean the bar by Friday\n- Degrease the hood\n* Descale the coffee machine\nCall supplier Monday 2pm', opts);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({ title: 'Deep clean the bar', checklist: ['Degrease the hood', 'Descale the coffee machine'] });
+    expect(items[1]).toMatchObject({ kind: 'event', title: 'Call supplier' });
   });
 });

@@ -1,8 +1,8 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { UserError } from './errors.js';
+import { NotFound, UserError } from './errors.js';
 import { z } from 'zod';
 import { PROJECT_COLORS, type AppState } from '../shared/types.js';
-import { randomToken, type Auth } from './auth.js';
+import { randomToken, type Auth, type Caller } from './auth.js';
 import { backupDatabase, type BackupConfig } from './backup.js';
 import { DeviceSync, syncDevice } from './device.js';
 import { exportData, importData, type ExportData } from './export.js';
@@ -58,6 +58,10 @@ const taskFields = {
   source: z.enum(['gmail', 'claude', 'manual']).nullable(),
   externalRef: z.string().trim().max(500).nullable(),
   recurrence: RecurrenceSchema.nullable(),
+  pinnedAt: when.nullable(),
+  afterTaskId: z.string().nullable(),
+  minChunkMin: z.number().int().min(15).max(480).nullable(),
+  noSplit: z.boolean(),
 };
 const TaskCreate = z.object(taskFields).partial().required({ title: true });
 const TaskPatch = z.object(taskFields).partial();
@@ -129,6 +133,8 @@ export const SettingsPatch = z
     ignoreMatch: z.array(z.string().trim().min(1).max(100)).max(50),
     ignoredSeries: z.array(z.string().min(1).max(500)).max(200),
     rebookAfterHours: z.number().int().min(0).max(72),
+    breaks: z.array(WindowSchema).max(14),
+    dailyCapMin: z.number().int().min(0).max(24 * 60),
   })
   .partial();
 
@@ -146,7 +152,7 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
   const r = Router();
   const inbox = new Inbox(planner, planner.gmail);
 
-  r.get('/me', h((req) => ({ signedIn: auth.isSignedIn(req), loginRequired: auth.loginRequired })));
+  r.get('/me', h((req) => ({ signedIn: auth.isSignedIn(req), loginRequired: auth.loginRequired, mcpUrl: auth.mcpUrl })));
 
   r.post('/login', h((req, res) => {
     const { password } = z.object({ password: z.string() }).parse(req.body);
@@ -156,7 +162,7 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
     return { ok: true };
   }));
 
-  r.post('/logout', h((_req, res) => auth.logout(res)));
+  r.post('/logout', h((req, res) => auth.logout(req, res)));
 
   // ---- Google sign-in callback: Calendar and Gmail, from the web (cookie) or the app (a
   // one-time state kept on the server). Reached from Google's page, so no session is needed.
@@ -222,6 +228,7 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
     settings: planner.getSettings(),
     gmail: planner.gmail?.status() ?? { configured: false, connected: false, lastCheckAt: null, error: null, canReply: false },
     google: planner.google.status(),
+    routinesDone: planner.routinesDone(),
   });
 
   // Read-only: syncing and resurfacing follow-ups happen in Planner.housekeeping, on a timer.
@@ -248,9 +255,21 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
     return planner.markBlock(String(req.params.id), outcome, { finish });
   }));
 
+  // Leave a calendar event (or its whole series) out of planning, or bring it back.
+  r.post('/events/:id/ignore', h((req) => {
+    const { scope, ignore } = z.object({ scope: z.enum(['event', 'series']), ignore: z.boolean() }).parse(req.body);
+    return planner.ignoreEvent(String(req.params.id), { scope, ignore });
+  }));
+
   r.post('/capture', h((req) => {
-    const { text, preview } = z.object({ text: z.string().trim().min(1).max(500), preview: z.boolean().optional() }).parse(req.body);
-    return preview ? { parsed: planner.preview(text) } : planner.capture(text);
+    const { text, preview, createProject } = z
+      .object({ text: z.string().trim().min(1).max(4000), preview: z.boolean().optional(), createProject: z.boolean().optional() })
+      .parse(req.body);
+    if (preview) {
+      const items = planner.previewLines(text);
+      return { parsed: items[0] ?? planner.preview(text), ...(items.length > 1 ? { items } : {}) };
+    }
+    return planner.capture(text, { createProject });
   }));
 
   r.post('/schedule/propose', h((req) => {
@@ -258,10 +277,54 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
     const { taskIds } = z.object({ taskIds: z.array(z.string()).max(200).optional() }).parse(req.body ?? {});
     return planner.propose({ taskIds });
   }));
-  r.post('/schedule/apply', h((req) => {
-    const { blocks } = z.object({ blocks: z.array(Booking).min(1) }).parse(req.body);
+  r.post('/schedule/apply', h(async (req) => {
+    const { blocks, release } = z
+      .object({ blocks: z.array(Booking).min(1), release: z.array(z.string()).max(100).optional() })
+      .parse(req.body);
+    if (release?.length) await planner.release(release);
     return planner.apply(blocks);
   }));
+  // ---- Who can get in: web sessions, device tokens, agent tokens and connected connectors.
+
+  r.get('/access', h((_req, res) => {
+    const caller = res.locals.caller as Caller | undefined;
+    return {
+      sessions: auth.credentials.listSessions().map((s) => ({ ...s, current: caller?.kind === 'session' && caller.key === s.id })),
+      tokens: auth.credentials.listTokens().filter((t) => t.kind !== 'refresh'),
+    };
+  }));
+  r.post('/access/tokens', h((req) => {
+    const input = z
+      .object({ name: z.string().trim().min(1).max(100), kind: z.enum(['device', 'mcp']), scope: z.enum(['full', 'read']).optional() })
+      .parse(req.body);
+    // The token is shown this once; only its hash is kept.
+    return auth.credentials.createToken(input);
+  }));
+  r.delete('/access/tokens/:id', h((req) => {
+    const token = auth.credentials.getToken(String(req.params.id));
+    if (!token) throw new NotFound('No such token.');
+    auth.credentials.revokeToken(token.id);
+    // Disconnecting a connector also ends its refresh token.
+    if (token.oauthClient) {
+      for (const t of auth.credentials.listTokens()) if (t.oauthClient === token.oauthClient) auth.credentials.revokeToken(t.id);
+    }
+  }));
+  r.delete('/access/sessions/:id', h((req) => {
+    if (!auth.credentials.revokeSession(String(req.params.id))) throw new NotFound('No such session.');
+  }));
+
+  r.get('/insights', h((req) => {
+    const { week } = z.object({ week: when.optional() }).parse(req.query);
+    return planner.insights(week ? new Date(week) : undefined);
+  }));
+  r.post('/routines/:name/done', h((req) => {
+    const name = z.string().regex(/^[a-zA-Z]{1,40}$/).parse(req.params.name);
+    const { day } = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.body);
+    return planner.finishRoutine(name, day);
+  }));
+
+  // New time for an urgent task, moving less urgent blocks out of its way (see Planner.makeRoom).
+  r.post('/schedule/make-room', h((req) => planner.makeRoom(z.object({ taskId: z.string() }).parse(req.body).taskId)));
 
   r.put('/device/events', h((req) => syncDevice(planner, DeviceSync.parse(req.body))));
 

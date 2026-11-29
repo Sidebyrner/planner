@@ -1,7 +1,9 @@
 import { seriesKey, type CalEvent, type Captured, type FreeSlot, type Project, type ScheduleProposal, type Settings, type Task } from '../shared/types.js';
-import { matchProject, parseCapture } from './capture.js';
+import { matchProject, parseCapture, parseCaptureLines } from './capture.js';
+import { randomUUID } from 'node:crypto';
 import { Conflict, NotFound, UserError } from './errors.js';
 import type { Gmail, GoogleCalendar } from './google.js';
+import { suggestedEstimate, weekInsights } from './insights.js';
 import { nextDue, showFromFor } from './recurrence.js';
 import { batchTitle, busyMatcher, findFreeSlots, ignoreMatcher, proposeSchedule } from './scheduler.js';
 import type { EventInput, ProjectInput, Store, TaskInput } from './store.js';
@@ -39,6 +41,9 @@ export class TimezoneUnset extends Conflict {}
  * Everything the app can do, in one place. The web API and the MCP server
  * both call this, so people and agents get identical behaviour.
  */
+/** What adding one captured line made. */
+export type CapturedResult = { parsed: Captured; task?: Task; event?: CalEvent; project?: Project };
+
 export class Planner {
   constructor(
     readonly store: Store,
@@ -256,11 +261,12 @@ export class Planner {
    * With rebookAfterHours set: task blocks from the past week still unmarked that long
    * after they ended count as missed, and their work gets new time straight away.
    */
-  async rebookUnmarked(now = new Date()): Promise<{ missed: CalEvent[]; booked: CalEvent[] }> {
+  async rebookUnmarked(now = new Date(), afterHours?: number): Promise<{ missed: CalEvent[]; booked: CalEvent[] }> {
     const settings = this.store.getSettings();
     const done = { missed: [] as CalEvent[], booked: [] as CalEvent[] };
-    if (!settings.rebookAfterHours || !settings.timezoneConfirmed) return done;
-    const cutoff = now.getTime() - settings.rebookAfterHours * 3600_000;
+    const hours = afterHours ?? settings.rebookAfterHours;
+    if ((afterHours === undefined && !hours) || !settings.timezoneConfirmed) return done;
+    const cutoff = now.getTime() - hours * 3600_000;
     for (const block of this.blocksToReview(now).filter((b) => Date.parse(b.endAt) <= cutoff)) {
       const { block: marked, replan } = await this.markBlock(block.id, 'missed');
       done.missed.push(marked);
@@ -347,6 +353,10 @@ export class Planner {
     const minutes = Math.round((Date.parse(block.endAt) - Date.parse(block.startAt)) / 60000);
     this.store.updateEvent(id, { outcome: outcome === 'clear' ? null : outcome });
     const keep = { keepBlockId: id };
+    // Time actually spent: what done blocks add up to, split across a Quick block's tasks.
+    const spent = Math.round(minutes / ids.length);
+    if (outcome === 'done') ids.forEach((t) => this.store.addActualMinutes(t, spent));
+    else if (block.outcome === 'done') ids.forEach((t) => this.store.addActualMinutes(t, -spent));
 
     const tasks: Task[] = [];
     for (const taskId of ids) {
@@ -509,12 +519,66 @@ export class Planner {
     });
   }
 
-  async capture(text: string): Promise<{ parsed: Captured; task?: Task; event?: CalEvent; project?: Project }> {
-    const parsed = this.preview(text);
+  /** Every line of `text`: steps ("- …") belong to the task above them. */
+  previewLines(text: string): Captured[] {
+    const items = parseCaptureLines(text, {
+      timezone: this.store.getSettings().timezone,
+      projects: this.store.listProjects({ includeArchived: true }),
+    });
+    // No estimate typed: start from what this project's tasks usually take.
+    for (const item of items) {
+      if (item.kind !== 'task' || item.estimateMin || item.waitingOn) continue;
+      const suggested = suggestedEstimate(this.store, item.projectId);
+      if (suggested) item.suggestedEstimateMin = suggested;
+    }
+    return items;
+  }
+
+  insights(weekOf?: Date): ReturnType<typeof weekInsights> {
+    return weekInsights(this.store, weekOf);
+  }
+
+  /** Guided routines finished, by name: the day each was last done. */
+  routinesDone(): Record<string, string> {
+    return this.store.getValue<Record<string, string>>('routines_done') ?? {};
+  }
+
+  finishRoutine(name: string, day: string): Record<string, string> {
+    const done = { ...this.routinesDone(), [name]: day };
+    this.store.setValue('routines_done', done);
+    return done;
+  }
+
+  /**
+   * Adds each line. The first line's result is returned as before; the rest are in `also`.
+   * A #tag one or two letters off an existing project's is refused (with a suggestion) unless
+   * `createProject` says the new project is meant.
+   */
+  async capture(
+    text: string,
+    opts: { createProject?: boolean } = {},
+  ): Promise<{ parsed: Captured; task?: Task; event?: CalEvent; project?: Project; also?: CapturedResult[] }> {
+    const items = this.previewLines(text);
+    if (!items.length) throw new UserError('Nothing to add.');
+    const typo = items.find((i) => i.didYouMean && !i.projectId);
+    if (typo && !opts.createProject) {
+      throw new UserError(`There's no project #${typo.newProject}. Did you mean #${typo.didYouMean}? Fix the tag, or add it again to make a new project.`, {
+        code: 'unknown_project',
+        details: { tag: typo.newProject, didYouMean: typo.didYouMean },
+      });
+    }
+    const results: CapturedResult[] = [];
+    for (const parsed of items) results.push(await this.captureOne(parsed));
+    const [first, ...also] = results;
+    return { ...first, ...(also.length ? { also } : {}) };
+  }
+
+  private async captureOne(parsed: Captured): Promise<CapturedResult> {
     let projectId = parsed.projectId;
     let project: Project | undefined;
     if (!projectId && parsed.newProject) {
-      project = this.store.createProject({ name: parsed.projectTag ?? parsed.newProject, tag: parsed.newProject });
+      // An earlier line may have made it already ("#garden" on every line).
+      project = this.store.getProjectByTag(parsed.newProject) ?? this.store.createProject({ name: parsed.projectTag ?? parsed.newProject, tag: parsed.newProject });
       projectId = project.id;
     }
     if (parsed.kind === 'event') {
@@ -526,7 +590,10 @@ export class Planner {
       priority: parsed.priority,
       dueAt: parsed.dueAt,
       projectId,
-      ...(parsed.estimateMin ? { estimateMin: parsed.estimateMin } : {}),
+      ...(parsed.estimateMin || parsed.suggestedEstimateMin ? { estimateMin: parsed.estimateMin ?? parsed.suggestedEstimateMin } : {}),
+      ...(parsed.recurrence ? { recurrence: parsed.recurrence } : {}),
+      ...(parsed.showFrom ? { showFrom: parsed.showFrom } : {}),
+      ...(parsed.checklist?.length ? { checklist: parsed.checklist.map((text) => ({ id: randomUUID(), text, done: false })) } : {}),
       ...(parsed.waitingOn ? { status: 'waiting' as const, waitingOn: parsed.waitingOn, followUpAt: parsed.followUpAt } : {}),
     });
     return { parsed, task, ...(project ? { project } : {}) };
@@ -559,13 +626,77 @@ export class Planner {
     this.requireTimezone();
     const now = opts.now ?? new Date();
     return proposeSchedule({
-      tasks: this.store.listTasks({ status: 'todo' }),
+      // Every task, so "after X" can see an X that's waiting on someone or already done.
+      tasks: this.store.listTasks({}),
       events: this.store.listEvents({ from: now.toISOString() }),
       settings: this.store.getSettings(),
       projects: this.store.listProjects(),
       now,
       taskIds: opts.taskIds,
     });
+  }
+
+  /**
+   * Room for an urgent task before it's due: books it as if less urgent task blocks (lower
+   * priority, due later or not at all, not pinned) weren't there, then finds new time for the
+   * ones it displaced. Nothing changes until the proposal is applied with its `release` list.
+   */
+  makeRoom(taskId: string, now = new Date()): ScheduleProposal {
+    this.requireTimezone();
+    const task = this.store.getTask(taskId);
+    if (!task) throw new NotFound(`No task with id ${taskId}`);
+    if (!task.dueAt) throw new UserError('Make room is for a task with a due date: give it one first.');
+    const due = Date.parse(task.dueAt);
+    const settings = this.store.getSettings();
+    const projects = this.store.listProjects();
+    const tasks = this.store.listTasks({});
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    const events = this.store.listEvents({ from: now.toISOString() });
+
+    const lessUrgent = (id: string) => {
+      const other = byId.get(id);
+      if (!other || other.id === task.id || other.pinnedAt) return false;
+      const laterDue = !other.dueAt || Date.parse(other.dueAt) > due;
+      return laterDue && other.priority <= task.priority;
+    };
+    const movable = events.filter(
+      (e) =>
+        e.source === 'local' && !e.outcome && Date.parse(e.startAt) > now.getTime() && Date.parse(e.startAt) < due &&
+        (e.taskId ? lessUrgent(e.taskId) : e.taskIds.length > 0 && e.taskIds.every(lessUrgent)),
+    );
+    const movableIds = new Set(movable.map((e) => e.id));
+    const first = proposeSchedule({ tasks, events: events.filter((e) => !movableIds.has(e.id)), settings, projects, now, taskIds: [task.id], batch: false });
+    const overlaps = (e: CalEvent) => first.blocks.some((b) => b.startAt < e.endAt && b.endAt > e.startAt);
+    const release = movable.filter(overlaps);
+    if (!release.length) {
+      return first.blocks.length || first.unscheduled.length ? first : { ...first, warnings: ['It already has all its time booked.'] };
+    }
+
+    // Now the displaced work gets new time, around everything including the new blocks.
+    const releaseIds = new Set(release.map((e) => e.id));
+    const asEvents: CalEvent[] = first.blocks.map((b, i) => ({
+      id: `proposed-${i}`, title: b.title, notes: '', startAt: b.startAt, endAt: b.endAt, allDay: false,
+      taskId: b.taskId, googleId: null, externalId: null, source: 'local', projectId: b.projectId ?? null,
+      taskIds: b.taskIds ?? [], ignored: false, outcome: null,
+    }));
+    const displaced = [...new Set(release.flatMap((e) => (e.taskId ? [e.taskId] : e.taskIds)))];
+    const second = proposeSchedule({
+      tasks, events: [...events.filter((e) => !releaseIds.has(e.id)), ...asEvents], settings, projects, now, taskIds: displaced,
+    });
+    return {
+      blocks: [...first.blocks, ...second.blocks].sort((a, b) => a.startAt.localeCompare(b.startAt)),
+      unscheduled: [...first.unscheduled, ...second.unscheduled],
+      release: release.map((e) => ({ eventId: e.id, title: e.title, from: { startAt: e.startAt, endAt: e.endAt } })),
+      ...(first.warnings || second.warnings ? { warnings: [...(first.warnings ?? []), ...(second.warnings ?? [])] } : {}),
+    };
+  }
+
+  /** Gives up booked blocks (a make-room proposal's `release`) before booking new ones. */
+  async release(eventIds: string[]): Promise<void> {
+    for (const id of eventIds) {
+      const e = this.store.getEvent(id);
+      if (e && e.source === 'local' && (e.taskId || e.taskIds.length)) await this.deleteEvent(id);
+    }
   }
 
   async apply(blocks: Booking[]): Promise<CalEvent[]> {

@@ -139,9 +139,14 @@ function snapped(intervals: Interval[]): Interval[] {
     .filter((i) => i.end - i.start >= SNAP_MIN * MIN);
 }
 
-/** Open time inside working hours, with starts snapped to a 15-minute grid. */
+/** Lunch and other breaks the user keeps free, between `from` and `to`. */
+function breakTimes(settings: Pick<Settings, 'breaks' | 'timezone'>, from: number, to: number): Interval[] {
+  return settings.breaks?.length ? windowsFrom(settings.breaks, settings.timezone, from, to) : [];
+}
+
+/** Open time inside working hours, outside breaks, with starts snapped to a 15-minute grid. */
 export function freeIntervals(events: CalEvent[], settings: Settings, from: number, to: number): Interval[] {
-  return snapped(subtract(workWindows(settings, from, to), busyFrom(events, settings)));
+  return snapped(subtract(workWindows(settings, from, to), [...busyFrom(events, settings), ...breakTimes(settings, from, to)]));
 }
 
 export function findFreeSlots(
@@ -177,8 +182,10 @@ interface Work {
   due: number | null;
   priority: number;
   createdAt: string;
-  /** A batch must land in one piece. */
+  /** A batch (or a task that mustn't be split) lands in one piece. */
   whole: boolean;
+  /** Smallest block worth booking for it. */
+  minChunk: number;
 }
 
 function byUrgency(a: Work, b: Work): number {
@@ -197,9 +204,13 @@ function single(task: Task, remaining: number): Work {
     due: task.dueAt ? Date.parse(task.dueAt) : null,
     priority: task.priority,
     createdAt: task.createdAt,
-    whole: false,
+    whole: task.noSplit,
+    minChunk: Math.max(SNAP_MIN, task.minChunkMin ?? MIN_BLOCK_MIN),
   };
 }
+
+/** Tasks with their own rules don't go in a shared Quick block. */
+const batchable = (t: Task) => !t.pinnedAt && !t.afterTaskId && !t.noSplit;
 
 /** Group short tasks of the same project into batches of up to MAX_BATCH_MIN. */
 function buildWork(items: { task: Task; remaining: number }[], batch: boolean): Work[] {
@@ -207,7 +218,7 @@ function buildWork(items: { task: Task; remaining: number }[], batch: boolean): 
   const work: Work[] = [];
   const quick = new Map<string, { task: Task; remaining: number }[]>();
   for (const i of items) {
-    if (i.remaining > QUICK_TASK_MIN) {
+    if (i.remaining > QUICK_TASK_MIN || !batchable(i.task)) {
       work.push(single(i.task, i.remaining));
       continue;
     }
@@ -233,6 +244,7 @@ function buildWork(items: { task: Task; remaining: number }[], batch: boolean): 
           priority: Math.max(...chunk.map((w) => w.priority)),
           createdAt: chunk.map((w) => w.createdAt).sort()[0],
           whole: true,
+          minChunk: MIN_BLOCK_MIN,
         });
       }
       chunk = [];
@@ -278,7 +290,93 @@ export function proposeSchedule(input: {
     .filter((t) => !input.taskIds || input.taskIds.includes(t.id))
     .map((t) => ({ task: t, remaining: remainingMinutes(t, events, now) }))
     .filter((q) => q.remaining > 0);
-  const queue = buildWork(items, input.batch ?? true).sort(byUrgency);
+  const zone = settings.timezone;
+  const dayOf = (ms: number) => DateTime.fromMillis(ms, { zone }).toISODate()!;
+  const taskById = new Map(input.tasks.map((t) => [t.id, t]));
+  const blocks: ProposedBlock[] = [];
+  const unscheduled: ScheduleProposal['unscheduled'] = [];
+  const warnings: string[] = [];
+  const placed: Interval[] = [];
+  /** End of the last block (booked, or proposed now) for each task: when what comes after it may start. */
+  const lastEnd = new Map<string, number>();
+  for (const e of events) {
+    if (!isBlock(e) || Date.parse(e.endAt) <= now) continue;
+    for (const id of e.taskId ? [e.taskId] : e.taskIds) lastEnd.set(id, Math.max(lastEnd.get(id) ?? 0, Date.parse(e.endAt)));
+  }
+
+  // Daily cap: minutes of task blocks per day, booked already plus proposed here.
+  const cap = (settings.dailyCapMin ?? 0) * MIN;
+  const used = new Map<string, number>();
+  const addUse = (start: number, end: number) => used.set(dayOf(start), (used.get(dayOf(start)) ?? 0) + (end - start));
+  for (const e of events) {
+    if (isBlock(e) && !e.allDay && Date.parse(e.endAt) > now) addUse(Math.max(Date.parse(e.startAt), now), Date.parse(e.endAt));
+  }
+  if (cap) {
+    for (const [day, ms] of [...used].sort()) {
+      if (ms > cap) {
+        const label = DateTime.fromISO(day, { zone }).toFormat('ccc d LLL');
+        warnings.push(`${label} already has ${fmtHours(ms)} of task blocks, over your ${fmtHours(cap)} a day.`);
+      }
+    }
+  }
+  /** Trim free stretches to what's left of each day's cap. */
+  const withinCap = (free: Interval[]): Interval[] => {
+    if (!cap) return free;
+    return free
+      .map((s) => ({ start: s.start, end: Math.min(s.end, s.start + Math.max(0, cap - (used.get(dayOf(s.start)) ?? 0))) }))
+      .filter((s) => s.end - s.start >= SNAP_MIN * MIN);
+  };
+
+  // Pinned tasks go exactly where they were put, before anything else is placed.
+  const pinned = items.filter((i) => i.task.pinnedAt && Date.parse(i.task.pinnedAt) + i.remaining * MIN > now);
+  for (const { task: t, remaining } of pinned) {
+    const start = Date.parse(t.pinnedAt!);
+    const end = start + remaining * MIN;
+    blocks.push({
+      taskId: t.id,
+      title: t.title,
+      startAt: new Date(start).toISOString(),
+      endAt: new Date(end).toISOString(),
+      late: !!t.dueAt && end > Date.parse(t.dueAt),
+      projectId: t.projectId ?? null,
+    });
+    placed.push({ start, end });
+    addUse(start, end);
+    lastEnd.set(t.id, Math.max(lastEnd.get(t.id) ?? 0, end));
+  }
+  const pinnedIds = new Set(pinned.map((i) => i.task.id));
+
+  // Work that something else waits on is as urgent as the most urgent thing waiting on it.
+  const rest = items.filter((i) => !pinnedIds.has(i.task.id));
+  const queueRaw = buildWork(rest, input.batch ?? true);
+  const workOf = new Map<string, Work>();
+  for (const w of queueRaw) for (const t of w.tasks) workOf.set(t.id, w);
+  for (const w of queueRaw) {
+    for (const t of w.tasks) {
+      let blocker = t.afterTaskId ? workOf.get(t.afterTaskId) : undefined;
+      const seen = new Set<Work>();
+      while (blocker && !seen.has(blocker)) {
+        seen.add(blocker);
+        if (w.due !== null) blocker.due = blocker.due === null ? w.due : Math.min(blocker.due, w.due);
+        const next = blocker.tasks[0].afterTaskId;
+        blocker = next ? workOf.get(next) : undefined;
+      }
+    }
+  }
+  // Most urgent first, but anything a task waits on goes before it.
+  const queue: Work[] = [];
+  const visiting = new Set<Work>();
+  const visit = (w: Work) => {
+    if (queue.includes(w) || visiting.has(w)) return;
+    visiting.add(w);
+    for (const t of w.tasks) {
+      const blocker = t.afterTaskId ? workOf.get(t.afterTaskId) : undefined;
+      if (blocker) visit(blocker);
+    }
+    visiting.delete(w);
+    queue.push(w);
+  };
+  for (const w of [...queueRaw].sort(byUrgency)) visit(w);
 
   // Where each project's work may go, worked out once per project and kind of work.
   const generals = new Map<string, Interval[]>();
@@ -316,30 +414,53 @@ export function proposeSchedule(input: {
     return plan;
   };
 
-  const placed: Interval[] = [];
-  const blocks: ProposedBlock[] = [];
-  const unscheduled: ScheduleProposal['unscheduled'] = [];
   const minutesIn = (s: Interval) => Math.floor((s.end - s.start) / MIN);
+  const breaks = breakTimes(settings, now, horizon);
 
   for (const w of queue) {
-    const kind = w.whole || w.remaining <= QUICK_TASK_MIN ? 'quick' : 'deep';
+    const kind = (w.whole && w.tasks.length > 1) || w.remaining <= QUICK_TASK_MIN ? 'quick' : 'deep';
     const plan = planFor(w.projectId, kind);
     const due = w.due;
     // Free stretches this work already has a block in, identified by where they end.
-    const used = new Set<number>();
+    const usedStretches = new Set<number>();
     const lead = w.tasks[0];
+
+    // "After X": not before X's last block ends, and not at all while X still needs time.
+    let notBefore = now;
+    let blockedBy: string | undefined;
+    for (const t of w.tasks) {
+      const blocker = t.afterTaskId ? taskById.get(t.afterTaskId) : undefined;
+      if (!blocker || blocker.status === 'done') continue;
+      if (blocker.status === 'waiting') {
+        blockedBy = `Waits for “${blocker.title}”, which is with ${blocker.waitingOn ?? 'someone else'}.`;
+        break;
+      }
+      const blockerWork = workOf.get(blocker.id);
+      if (blockerWork && blockerWork.remaining > 0) {
+        blockedBy = `Waits for “${blocker.title}”, which has no time booked yet.`;
+        break;
+      }
+      notBefore = Math.max(notBefore, lastEnd.get(blocker.id) ?? now);
+    }
+    if (blockedBy) {
+      for (const t of w.tasks) unscheduled.push({ taskId: t.id, title: t.title, remainingMin: w.remaining, reason: blockedBy });
+      continue;
+    }
 
     while (w.remaining > 0) {
       const want = Math.min(w.remaining, w.whole ? w.remaining : maxBlock);
       // A chunk must be a real block or finish the task: no slivers.
-      const least = w.whole ? want : Math.min(want, MIN_BLOCK_MIN);
+      const least = w.whole ? want : Math.min(want, w.minChunk);
 
       // Prefer a stretch that holds the whole chunk, and spread a long task across
       // different stretches. Stack blocks in one stretch only when that is the sole
       // way to fit the work, or to finish before it is due.
       const choose = (windows: Interval[]) => {
-        const free = snapped(subtract(windows, [...plan.busy, ...placed]));
-        const first = (reuse: boolean, need: number) => free.findIndex((s) => used.has(s.end) === reuse && minutesIn(s) >= need);
+        const open = subtract(windows, [...plan.busy, ...breaks, ...placed])
+          .map((s) => ({ start: Math.max(s.start, notBefore), end: s.end }))
+          .filter((s) => s.end > s.start);
+        const free = withinCap(snapped(open));
+        const first = (reuse: boolean, need: number) => free.findIndex((s) => usedStretches.has(s.end) === reuse && minutesIn(s) >= need);
         const pick = (reuse: boolean) => {
           const whole = first(reuse, want);
           return whole >= 0 ? whole : first(reuse, least);
@@ -372,8 +493,10 @@ export function proposeSchedule(input: {
         ...(outsideWindow ? { outsideWindow: true } : {}),
       });
       placed.push({ start: slot.start, end });
+      addUse(slot.start, end);
+      for (const t of w.tasks) lastEnd.set(t.id, Math.max(lastEnd.get(t.id) ?? 0, end));
       w.remaining -= Math.round((end - slot.start) / MIN);
-      used.add(slot.end);
+      usedStretches.add(slot.end);
     }
     if (w.remaining > 0) {
       for (const t of w.tasks) {
@@ -384,5 +507,15 @@ export function proposeSchedule(input: {
   }
 
   blocks.sort((a, b) => a.startAt.localeCompare(b.startAt));
-  return { blocks, unscheduled };
+  if (cap && unscheduled.some((u) => !u.reason)) {
+    warnings.push(`Some work didn't fit because of your ${fmtHours(cap)} daily limit. Raise it in Settings, or plan further ahead.`);
+  }
+  return { blocks, unscheduled, ...(warnings.length ? { warnings } : {}) };
+}
+
+function fmtHours(ms: number): string {
+  const min = Math.round(ms / MIN);
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h && m ? `${h} h ${m} min` : h ? `${h} h` : `${m} min`;
 }

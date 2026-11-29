@@ -138,4 +138,22 @@ final class PlannerAPITests: XCTestCase {
         XCTAssertEqual(body["outcome"] as? String, "clear")
         XCTAssertNil(body["finish"])
     }
+
+    func testInsightsAndMakeRoom() async throws {
+        let stub = StubTransport()
+        stub.on("GET", "/api/insights") { request in
+            XCTAssertEqual(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.name, "week")
+            return (200, #"{"weekStart":"2026-11-23","days":[],"total":4,"lastWeekTotal":1,"minutesDone":200,"byProject":[],"blocksKept":4,"blocksMissed":0,"withDue":0,"onTime":0,"carriedOver":0,"streak":1,"estimates":[{"projectId":"p","name":"Kitchen","tasks":4,"estimatedMin":120,"actualMin":200,"ratio":1.67,"typicalMin":50}],"tips":["Tasks in Kitchen take about 1.67× your estimate."]}"#)
+        }
+        stub.on("POST", "/api/schedule/make-room") { _ in
+            (200, #"{"blocks":[],"unscheduled":[{"taskId":"t2","title":"Paint","remainingMin":60,"reason":"Waits for “Buy paint”."}],"release":[{"eventId":"e1","title":"Tidy","from":{"startAt":"2026-11-24T14:00:00.000Z","endAt":"2026-11-24T15:00:00.000Z"}}],"warnings":["Over your limit."]}"#)
+        }
+        let api = PlannerAPI(baseURL: base, token: "t", transport: stub)
+        let insights = try await api.insights(week: date("2026-11-24T12:00:00Z"))
+        XCTAssertEqual(insights.estimates.first?.typicalMin, 50)
+        let room = try await api.makeRoom(taskId: "t1")
+        XCTAssertEqual(room.release?.first?.eventId, "e1")
+        XCTAssertEqual(room.unscheduled.first?.reason, "Waits for “Buy paint”.")
+        XCTAssertEqual(room.warnings, ["Over your limit."])
+    }
 }

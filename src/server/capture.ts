@@ -1,6 +1,7 @@
 import * as chrono from 'chrono-node';
 import { DateTime } from 'luxon';
-import type { Captured, Project } from '../shared/types.js';
+import type { Captured, Project, Recurrence } from '../shared/types.js';
+import { nextOccurrence } from './recurrence.js';
 import { slugTag } from './store.js';
 
 const DURATION = /(?:\bfor\s+)?(?<![\w:.])(\d+(?:\.\d+)?)\s*(minutes?|mins?|m|hours?|hrs?|h)\b/i;
@@ -39,6 +40,86 @@ function cut(text: string, m: RegExpMatchArray): string {
   return (text.slice(0, m.index) + ' ' + text.slice(m.index! + m[0].length)).trim();
 }
 const DEADLINE_WORD = /\b(by|due|before|until)\s*$/i;
+
+const WEEKDAYS: Record<string, number> = { mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, sun: 7 };
+const DAY = String.raw`(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?s?`;
+const weekday = (word: string) => WEEKDAYS[word.toLowerCase().slice(0, 3)];
+
+/** "every Monday and Thursday", "daily", "every 2 weeks", "every month on the 15th", "every weekday". */
+function takeRepeat(text: string): { rule: Recurrence; rest: string } | null {
+  const patterns: [RegExp, (m: RegExpMatchArray) => Recurrence | null][] = [
+    [/(?:^|\s)(?:daily|every\s+day)(?=[\s,.;]|$)/i, () => ({ freq: 'daily' })],
+    [/(?:^|\s)(?:every\s+(other\s+|(\d+)\s+)days)(?=[\s,.;]|$)/i, (m) => ({ freq: 'daily', interval: m[2] ? +m[2] : 2 })],
+    [/(?:^|\s)(?:every\s+weekday|weekdays)(?=[\s,.;]|$)/i, () => ({ freq: 'weekly', byDay: [1, 2, 3, 4, 5] })],
+    [
+      new RegExp(String.raw`(?:^|\s)every\s+(other\s+|(\d+)\s+(?:weeks?\s+on\s+)?)?(${DAY}(?:\s*(?:,|and|&)\s*${DAY})*)(?=[\s,.;]|$)`, 'i'),
+      (m) => {
+        const days = [...m[3].matchAll(new RegExp(DAY, 'gi'))].map((d) => weekday(d[0])).filter(Boolean);
+        return { freq: 'weekly', byDay: [...new Set(days)].sort(), ...(m[1] ? { interval: m[2] ? +m[2] : 2 } : {}) };
+      },
+    ],
+    [/(?:^|\s)(?:weekly|every\s+(other\s+|(\d+)\s+)?weeks?)(?=[\s,.;]|$)/i, (m) => ({ freq: 'weekly', ...(m[1] ? { interval: m[2] ? +m[2] : 2 } : {}) })],
+    [
+      /(?:^|\s)(?:monthly|every\s+(other\s+|(\d+)\s+)?months?)(?:\s+on\s+the\s+(\d{1,2})(?:st|nd|rd|th)?)?(?=[\s,.;]|$)/i,
+      (m) => ({ freq: 'monthly', ...(m[1] ? { interval: m[2] ? +m[2] : 2 } : {}), ...(m[3] ? { byMonthDay: [+m[3]] } : {}) }),
+    ],
+    [/(?:^|\s)(?:every|each)\s+(\d{1,2})(?:st|nd|rd|th)(?:\s+of\s+the\s+month)?(?=[\s,.;]|$)/i, (m) => ({ freq: 'monthly', byMonthDay: [+m[1]] })],
+  ];
+  for (const [re, make] of patterns) {
+    const m = text.match(re);
+    if (!m) continue;
+    const rule = make(m);
+    if (rule && (rule.byMonthDay ?? []).every((d) => d >= 1 && d <= 31)) return { rule, rest: cut(text, m) };
+  }
+  return null;
+}
+
+/** Levenshtein distance, for catching a mistyped #tag. */
+function distance(a: string, b: string): number {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const keep = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = keep;
+    }
+  }
+  return row[b.length];
+}
+
+/** An existing tag one or two letters away from what was typed ("#kitchn" -> "kitchen"). */
+function closeTag(typed: string, projects: Project[]): string | undefined {
+  const slug = slugTag(typed);
+  if (slug.length < 3) return undefined;
+  const near = projects
+    .filter((p) => !p.archived)
+    .map((p) => ({ tag: p.tag, d: distance(slug, p.tag) }))
+    .filter((x) => x.d > 0 && x.d <= (slug.length > 5 ? 2 : 1))
+    .sort((a, b) => a.d - b.d);
+  return near[0]?.tag;
+}
+
+/**
+ * Several lines at once. Lines starting with "- ", "* ", "• " or "[ ]" are steps of the task
+ * above them; every other line is read on its own.
+ */
+export function parseCaptureLines(input: string, opts: { now?: Date; timezone: string; projects?: Project[] }): Captured[] {
+  const out: Captured[] = [];
+  for (const raw of input.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const step = line.match(/^(?:[-*•]|\[\s?\])\s+(.+)$/);
+    const last = out[out.length - 1];
+    if (step && last && last.kind === 'task') {
+      (last.checklist ??= []).push(step[1].trim());
+      continue;
+    }
+    out.push(parseCapture(step ? step[1] : line, opts));
+  }
+  return out;
+}
 const LEAD_IN_WORD = /\b(on|at|from|this|next)\s*$/i;
 
 /**
@@ -105,18 +186,21 @@ export function parseCapture(input: string, opts: { now?: Date; timezone: string
       if (hits.size === 1) implied = [...hits][0];
     }
   }
+  const suggestion = projectTag && !project ? closeTag(projectTag, opts.projects ?? []) : undefined;
   const tagged = {
     projectTag: projectTag ?? implied?.tag ?? null,
     projectId: project?.id ?? implied?.id ?? null,
     newProject: projectTag && !project ? slugTag(projectTag) || null : null,
     waitingOn,
+    ...(suggestion ? { didYouMean: suggestion } : {}),
   };
 
   let priority = 2;
   const pri = text.match(/(?:^|\s)(!{1,3}|!(?:high|low|urgent)|p[123]|urgent)(?=\s|$)/i);
   if (pri) {
     const token = pri[1].toLowerCase();
-    priority = token === '!low' || token === 'p3' ? 1 : token === '!' || token === 'p2' ? 2 : 3;
+    // "!" is high, like "!!" and "!high": anyone typing one means it matters.
+    priority = token === '!low' || token === 'p3' ? 1 : token === 'p2' ? 2 : 3;
     text = (text.slice(0, pri.index) + ' ' + text.slice(pri.index! + pri[0].length)).trim();
   }
 
@@ -129,6 +213,27 @@ export function parseCapture(input: string, opts: { now?: Date; timezone: string
   }
 
   const ref = DateTime.fromJSDate(now, { zone });
+
+  // "every Monday", "daily", "monthly on the 1st": a repeating task.
+  const repeat = forced !== 'event' ? takeRepeat(text) : null;
+  if (repeat) text = repeat.rest;
+
+  // "start Tuesday", "starting next week", "not before the 3rd": hidden until then.
+  let showFrom: string | undefined;
+  const startWord = text.match(/(?:^|\s)(?:start(?:ing)?|not\s+before|after)\s+(?=\S)/i);
+  if (startWord) {
+    const from = text.slice(startWord.index! + startWord[0].length);
+    const hit = chrono.parse(from, { instant: now, timezone: ref.offset }, { forwardDate: true })[0];
+    if (hit && hit.index === 0) {
+      const c = hit.start;
+      showFrom = DateTime.fromObject({ year: c.get('year')!, month: c.get('month')!, day: c.get('day')! }, { zone })
+        .startOf('day')
+        .toUTC()
+        .toISO()!;
+      text = `${text.slice(0, startWord.index)} ${from.slice(hit.text.length)}`.trim();
+    }
+  }
+
   const results = chrono.parse(text, { instant: now, timezone: ref.offset }, { forwardDate: true });
   const hit = results[0];
 
@@ -206,7 +311,12 @@ export function parseCapture(input: string, opts: { now?: Date; timezone: string
     };
   }
 
-  const due = when ? (hasTime ? when : when.endOf('day').startOf('minute')) : null;
+  let due = when ? (hasTime ? when : when.endOf('day').startOf('minute')) : null;
+  // A repeating task with no date is first due on its next day (today if today is one).
+  if (repeat && !due) {
+    const dayEnd = ref.endOf('day').startOf('minute');
+    due = nextOccurrence(repeat.rule, dayEnd.minus({ days: 1 }));
+  }
   return {
     kind,
     title,
@@ -217,5 +327,7 @@ export function parseCapture(input: string, opts: { now?: Date; timezone: string
     endAt: null,
     ...tagged,
     followUpAt: null,
+    ...(repeat ? { recurrence: repeat.rule } : {}),
+    ...(showFrom ? { showFrom } : {}),
   };
 }

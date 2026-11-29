@@ -21,9 +21,30 @@ extension AppModel {
         await mark(block, block.outcome == .done ? nil : .done, finish: true)
     }
 
+    /// Time for an urgent task before it's due, moving less urgent blocks: shown on the
+    /// calendar as a proposal (with what moves) to book or discard.
+    @discardableResult
+    func makeRoom(for task: PlannerTask) async -> Bool {
+        guard let api = engine?.api else { return false }
+        do {
+            let proposal = try await api.makeRoom(taskId: task.id)
+            guard !proposal.blocks.isEmpty else {
+                actionError = proposal.warnings?.first ?? "Even moving other blocks, there's no room before it's due."
+                return false
+            }
+            offer(proposal)
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
     /// New time for missed work, to review before booking.
     func offer(_ replan: ScheduleProposal) {
         proposal = replan
+        // Booking from Today can't give up other blocks, so a make-room proposal stays on the calendar.
+        guard replan.release?.isEmpty ?? true else { return }
         let end = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())) ?? Date()
         todayProposal = replan.blocks.filter { $0.startAt < end }
     }
@@ -49,13 +70,11 @@ extension AppModel {
 
     /// Blocks for these tasks only, without booking anything.
     func propose(taskIds: [String]) async -> ScheduleProposal? {
-        guard let api = engine?.api else { return nil }
-        do {
-            return try await api.proposeSchedule(taskIds: taskIds)
-        } catch {
-            actionError = error.localizedDescription
-            return nil
-        }
+        // Callers (routines, a project's Schedule All) show their own message when it's empty.
+        let saved = actionError
+        let proposal = await requestPlan(.tasks(taskIds))
+        if proposal?.blocks.isEmpty == true { actionError = saved }
+        return proposal
     }
 
     /// Books the first slot the scheduler finds for `task`.

@@ -197,11 +197,19 @@ struct ProposalBar: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(proposal.blocks.count) proposed \(proposal.blocks.count == 1 ? "block" : "blocks")")
                     .font(.headline)
+                if let moves = proposal.release, !moves.isEmpty {
+                    Text("Moves \(moves.map { "“\($0.title)”" }.joined(separator: ", ")) to new times.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                ForEach(proposal.unscheduled.compactMap(\.reason) + (proposal.warnings ?? []), id: \.self) { note in
+                    Text(note).font(.caption).foregroundStyle(.secondary)
+                }
                 if !proposal.unscheduled.isEmpty {
                     Text("Didn't fit: \(proposal.unscheduled.map(\.title).joined(separator: ", "))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                } else {
+                } else if proposal.release?.isEmpty ?? true {
                     Text("Tap a dashed block to book or discard it.")
                         .font(.caption)
                         .foregroundStyle(.secondary)

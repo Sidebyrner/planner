@@ -93,6 +93,30 @@ const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       CREATE INDEX IF NOT EXISTS tasks_series ON tasks(series_id);
     `);
   },
+  // 2. Scheduling rules per task, and the time actually spent on it.
+  (db) => {
+    db.exec(`
+      ALTER TABLE tasks ADD COLUMN pinned_at TEXT;
+      ALTER TABLE tasks ADD COLUMN after_task_id TEXT;
+      ALTER TABLE tasks ADD COLUMN min_chunk_min INTEGER;
+      ALTER TABLE tasks ADD COLUMN no_split INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE tasks ADD COLUMN actual_min INTEGER NOT NULL DEFAULT 0;
+    `);
+  },
+  // 3. Web sessions and per-device / per-agent tokens, so each can be listed and revoked.
+  (db) => {
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+        user_agent TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', revoked_at TEXT
+      );
+      CREATE TABLE tokens (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'full',
+        hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used_at TEXT, expires_at TEXT,
+        oauth_client TEXT, revoked_at TEXT
+      );
+    `);
+  },
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -105,6 +129,8 @@ export const DEFAULT_SETTINGS: Settings = {
   horizonDays: 14,
   bufferMin: 0,
   bufferMinEventMin: 120,
+  breaks: [],
+  dailyCapMin: 0,
   rebookAfterHours: 0,
   workHours: [],
   busyMatch: [],
@@ -147,6 +173,11 @@ const toTask = (r: Row): Task => ({
   waitingSince: r.waiting_since ?? null,
   repliedAt: r.replied_at ?? null,
   replySnippet: r.reply_snippet ?? null,
+  pinnedAt: r.pinned_at ?? null,
+  afterTaskId: r.after_task_id ?? null,
+  minChunkMin: r.min_chunk_min ?? null,
+  noSplit: !!r.no_split,
+  actualMin: r.actual_min ?? 0,
 });
 
 const toEvent = (r: Row): CalEvent => ({
@@ -209,6 +240,7 @@ export type TaskInput = Partial<
     Task,
     | 'title' | 'notes' | 'priority' | 'estimateMin' | 'dueAt' | 'status' | 'projectId' | 'checklist' | 'waitingOn' | 'followUpAt'
     | 'links' | 'contact' | 'source' | 'externalRef' | 'recurrence' | 'seriesId' | 'showFrom'
+    | 'pinnedAt' | 'afterTaskId' | 'minChunkMin' | 'noSplit'
   >
 >;
 export type EventInput = Partial<
@@ -390,8 +422,9 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO tasks (id, title, notes, status, priority, estimate_min, due_at, created_at, completed_at,
-           project_id, checklist, waiting_on, follow_up_at, links, contact, source, external_ref, recurrence, series_id, show_from)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           project_id, checklist, waiting_on, follow_up_at, links, contact, source, external_ref, recurrence, series_id, show_from,
+           pinned_at, after_task_id, min_chunk_min, no_split)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -414,6 +447,10 @@ export class Store {
         input.recurrence ? JSON.stringify(input.recurrence) : null,
         input.seriesId ?? (input.recurrence ? id : null),
         input.showFrom ? iso(input.showFrom) : null,
+        input.pinnedAt ? iso(input.pinnedAt) : null,
+        input.afterTaskId ?? null,
+        input.minChunkMin ?? null,
+        input.noSplit ? 1 : 0,
       );
     return this.getTask(id)!;
   }
@@ -430,7 +467,8 @@ export class Store {
       .prepare(
         `UPDATE tasks SET title = ?, notes = ?, status = ?, priority = ?, estimate_min = ?,
          due_at = ?, completed_at = ?, project_id = ?, checklist = ?, waiting_on = ?, follow_up_at = ?, links = ?,
-         contact = ?, source = ?, external_ref = ?, recurrence = ?, series_id = ?, show_from = ? WHERE id = ?`,
+         contact = ?, source = ?, external_ref = ?, recurrence = ?, series_id = ?, show_from = ?,
+         pinned_at = ?, after_task_id = ?, min_chunk_min = ?, no_split = ? WHERE id = ?`,
       )
       .run(
         next.title,
@@ -452,9 +490,18 @@ export class Store {
         // A task that starts repeating becomes the first of its own series.
         next.seriesId ?? (next.recurrence ? id : null),
         next.showFrom ? iso(next.showFrom) : null,
+        next.pinnedAt ? iso(next.pinnedAt) : null,
+        next.afterTaskId ?? null,
+        next.minChunkMin ?? null,
+        next.noSplit ? 1 : 0,
         id,
       );
     return this.getTask(id);
+  }
+
+  /** Adds minutes actually spent (a block marked done), or takes them back (un-marked). */
+  addActualMinutes(id: string, minutes: number): void {
+    this.db.prepare('UPDATE tasks SET actual_min = MAX(0, actual_min + ?) WHERE id = ?').run(Math.round(minutes), id);
   }
 
   /** Server-managed follow-up fields, kept out of TaskInput so clients can't set them. */
@@ -582,6 +629,21 @@ export class Store {
   }
 
   // ---- settings and other key/value state
+
+  /** Seals values passed to setSecret; set when SESSION_SECRET is (see Sealer). */
+  sealer: { seal(value: unknown): { enc: string }; open<T>(sealed: { enc: string }): T | null } | null = null;
+
+  /** A secret (Google tokens): sealed at rest when a sealer is set. Plain ones from before are sealed on first read. */
+  getSecret<T>(key: string): T | null {
+    const raw = this.getValue<T | { enc: string }>(key);
+    if (raw && typeof raw === 'object' && 'enc' in raw) return this.sealer ? this.sealer.open<T>(raw) : null;
+    if (raw && this.sealer) this.setSecret(key, raw);
+    return raw as T | null;
+  }
+
+  setSecret(key: string, value: unknown): void {
+    this.setValue(key, value && this.sealer ? this.sealer.seal(value) : value);
+  }
 
   getValue<T>(key: string): T | null {
     const r = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as Row | undefined;

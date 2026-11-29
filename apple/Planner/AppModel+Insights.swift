@@ -31,6 +31,10 @@ struct WeekInsights {
     var onTime: Int
     var carriedOver: Int
     var streak: Int
+    /// From the server: how long each project's tasks really take against their estimates.
+    var estimates: [Insights.Estimate] = []
+    /// The server's own tips, which know about estimates; used instead of the local ones.
+    var serverTips: [String]? = nil
 
     var busiestDay: Day? { days.filter { $0.count > 0 }.max { $0.count < $1.count } }
     var keptRate: Double? { blocksKept + blocksMissed == 0 ? nil : Double(blocksKept) / Double(blocksKept + blocksMissed) }
@@ -39,6 +43,7 @@ struct WeekInsights {
 
     /// One or two things worth acting on, plainly worded.
     var worthNoticing: [String] {
+        if let serverTips { return serverTips }
         var out: [String] = []
         if let worst = byProject.filter({ $0.missed >= 2 && $0.missed > $0.kept }).max(by: { $0.missed < $1.missed }) {
             let name = worst.project?.name ?? "unfiled work"
@@ -60,7 +65,42 @@ struct WeekInsights {
     }
 }
 
+extension WeekInsights {
+    /// The server's numbers, which cover every week (the device only keeps a fortnight).
+    @MainActor init(_ s: Insights, model: AppModel) {
+        let day = { (ymd: String) -> Date in
+            let parts = ymd.split(separator: "-").compactMap { Int($0) }
+            guard parts.count == 3 else { return Date() }
+            return Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12)) ?? Date()
+        }
+        self.init(
+            weekStart: Calendar.current.startOfDay(for: day(s.weekStart)),
+            days: s.days.map { Day(date: day($0.date), count: $0.count) },
+            total: s.total,
+            lastWeekTotal: s.lastWeekTotal,
+            minutesDone: s.minutesDone,
+            byProject: s.byProject.map {
+                ProjectRow(project: model.project(id: $0.projectId), count: $0.count, minutes: $0.minutes, kept: $0.kept, missed: $0.missed)
+            },
+            blocksKept: s.blocksKept,
+            blocksMissed: s.blocksMissed,
+            withDue: s.withDue,
+            onTime: s.onTime,
+            carriedOver: s.carriedOver,
+            streak: s.streak,
+            estimates: s.estimates,
+            serverTips: s.tips
+        )
+    }
+}
+
 extension AppModel {
+    /// The week from the server, or nil offline (the view then works it out on the device).
+    func serverInsights(weekOf date: Date) async -> WeekInsights? {
+        guard let api = engine?.api, let s = try? await api.insights(week: date) else { return nil }
+        return WeekInsights(s, model: self)
+    }
+
     /// Monday–Sunday around `date`, in the device's time zone.
     private var isoCalendar: Calendar {
         var calendar = Calendar(identifier: .iso8601)

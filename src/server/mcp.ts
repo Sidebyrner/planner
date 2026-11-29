@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { PROJECT_COLORS, type CalEvent, type Project, type Task } from '../shared/types.js';
 import type { Planner } from './planner.js';
+import { Inbox } from './inbox.js';
 import { ContactSchema, LinksSchema, RecurrenceSchema, SettingsPatch } from './api.js';
 import { remainingMinutes, workRanges } from './scheduler.js';
 
@@ -33,6 +34,10 @@ const taskExtras = {
         'Completing one creates the next. Give a dueAt to anchor it. E.g. mortgage by the 15th, shown from the 12th: ' +
         '{freq:"monthly", byMonthDay:[15], leadTimeDays:3}; dishes Tue and Fri: {freq:"weekly", byDay:[2,5]}.',
     ),
+  pinnedAt: when.nullable().optional().describe('Do it at exactly this time: the scheduler books it there and nowhere else.'),
+  afterTaskId: z.string().nullable().optional().describe('Id of a task that must be done (or booked) first; this one is scheduled after it.'),
+  minChunkMin: z.number().int().min(15).max(480).nullable().optional().describe('Smallest block worth having for it. Default 30.'),
+  noSplit: z.boolean().optional().describe('Book it in one sitting, never split across blocks.'),
 };
 
 const hours = (minutes: number) => Math.round((minutes / 60) * 10) / 10;
@@ -54,7 +59,7 @@ function tool<A>(fn: (args: A) => unknown | Promise<unknown>) {
   };
 }
 
-export function buildMcpServer(planner: Planner): McpServer {
+export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = {}): McpServer {
   const server = new McpServer(
     { name: 'planner', version: '0.1.0' },
     {
@@ -66,9 +71,21 @@ export function buildMcpServer(planner: Planner): McpServer {
         'an offset when you send one. Put steps in a checklist (set_checklist) rather than in the title or notes. When a ' +
         'task is waiting on someone else, set waitingOn and followUpAt instead of scheduling it; list_waiting shows them. ' +
         'To plan work, use plan_week or propose_schedule to preview blocks, then apply_schedule for the ones worth ' +
-        'booking (or auto_schedule to do both). weekly_review summarises the week by project.',
+        'booking (or auto_schedule to do both); make_room moves less urgent blocks when urgent work doesn\'t fit, and ' +
+        'reschedule_missed rebooks work from missed blocks. Tasks can be pinned to a time (pinnedAt), wait for another ' +
+        '(afterTaskId) or stay in one piece (noSplit). weekly_review and get_insights summarise the week. With Gmail ' +
+        'connected, list_inbox / read_email_thread / email_to_task work the inbox; reply_to_email sends real email, so ' +
+        'confirm the text with the user first.',
     },
   );
+
+  // A read-only token (Settings, or a connector approved as read only) gets only the tools that
+  // change nothing: those marked readOnlyHint.
+  if (opts.readOnly) {
+    const register = server.registerTool.bind(server);
+    (server as { registerTool: unknown }).registerTool = (name: string, config: { annotations?: { readOnlyHint?: boolean } }, cb: unknown) =>
+      config.annotations?.readOnlyHint ? (register as (...a: unknown[]) => unknown)(name, config, cb) : undefined;
+  }
 
   const projectsById = () => new Map(planner.listProjects({ includeArchived: true }).map((p) => [p.id, p]));
   const projectId = (ref: string | null | undefined) => (ref ? planner.resolveProject(ref).id : ref === null || ref === '' ? null : undefined);
@@ -639,9 +656,16 @@ export function buildMcpServer(planner: Planner): McpServer {
         blocks: z
           .array(z.object({ taskId: z.string().optional(), taskIds: z.array(z.string()).optional(), startAt: when, endAt: when }))
           .min(1),
+        release: z
+          .array(z.string())
+          .optional()
+          .describe('Event ids to give up first: the eventIds in a make_room proposal\'s release list.'),
       },
     },
-    tool(({ blocks }) => planner.apply(blocks)),
+    tool(async ({ blocks, release }) => {
+      if (release?.length) await planner.release(release);
+      return planner.apply(blocks);
+    }),
   );
 
   server.registerTool(
@@ -666,10 +690,192 @@ export function buildMcpServer(planner: Planner): McpServer {
         '("Draft proposal by Friday 2h !high #work", "Call supplier Friday 2pm 30 min", "@Sam send the invoice Friday"). ' +
         '#tag sets the project (an unknown tag creates one); @Name or "waiting on Name" makes a waiting-on task, ' +
         '"re: <subject>" picks the project when a word of the subject fits one, and "check Wed" sets the follow-up ' +
-        '("waiting on Matt re: Salude content, check Wed"). Prefer create_task / create_event when you already know the fields.',
-      inputSchema: { text: z.string().min(1) },
+        '("waiting on Matt re: Salude content, check Wed"). "every Monday", "daily", "monthly on the 1st" make it repeat; ' +
+        '"start Tuesday" hides it until then. Several lines add several tasks, and lines starting "- " are steps of the task above. ' +
+        'A tag that looks like a typo of an existing one is refused with a suggestion unless createProject is true. ' +
+        'Prefer create_task / create_event when you already know the fields.',
+      inputSchema: {
+        text: z.string().min(1),
+        createProject: z.boolean().optional().describe('Make a new project for an unknown #tag even if it looks like a typo.'),
+      },
     },
-    tool(({ text }) => planner.capture(text)),
+    tool(({ text, createProject }) => planner.capture(text, { createProject })),
+  );
+
+  server.registerTool(
+    'make_room',
+    {
+      title: 'Make room for urgent work',
+      description:
+        'Find time for an urgent task before it is due by moving less urgent task blocks (lower priority, due later, not ' +
+        'pinned) out of its way. Returns a proposal: blocks to book and release (blocks it would give up, which get new ' +
+        'time in the same proposal). Nothing changes until apply_schedule with both blocks and release. Show the user ' +
+        'what moves first.',
+      inputSchema: { taskId: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    tool(({ taskId }) => planner.makeRoom(taskId)),
+  );
+
+  server.registerTool(
+    'reschedule_missed',
+    {
+      title: 'Reschedule missed work',
+      description:
+        'Task blocks from the past week nobody marked are treated as missed, and their work is booked again. ' +
+        'Use when the user says they fell behind. olderThanHours skips blocks that ended more recently (default 0).',
+      inputSchema: { olderThanHours: z.number().min(0).max(168).optional() },
+    },
+    tool(({ olderThanHours }) => planner.rebookUnmarked(new Date(), olderThanHours ?? 0)),
+  );
+
+  server.registerTool(
+    'get_insights',
+    {
+      title: 'Week insights',
+      description:
+        'How a week went: tasks done by day and project, blocks kept and missed, on-time rate, streak, how long ' +
+        'tasks in each project really take against their estimates, and one or two tips. week: any date in it (default this week).',
+      inputSchema: { week: when.optional() },
+      annotations: { readOnlyHint: true },
+    },
+    tool(({ week }) => planner.insights(week ? new Date(week) : undefined)),
+  );
+
+  server.registerTool(
+    'delete_project',
+    {
+      title: 'Delete project',
+      description: 'Remove a project. One with tasks is archived instead (its tasks keep it); an empty one is deleted.',
+      inputSchema: { project: projectRef },
+      annotations: { destructiveHint: true },
+    },
+    tool(({ project }) => planner.removeProject(planner.resolveProject(project).id)),
+  );
+
+  // ---- Gmail, when the user has connected it (Inbox in the apps).
+  const inbox = new Inbox(planner, planner.gmail);
+  const threadId = z.string().min(1).max(200);
+
+  server.registerTool(
+    'list_inbox',
+    {
+      title: 'List inbox',
+      description:
+        'The Gmail Primary inbox from the last 30 days, grouped by person, newest first: each with unread count and ' +
+        'their threads. People you are waiting on (a waiting task with their email) come first.',
+      annotations: { readOnlyHint: true },
+    },
+    tool(async () => ({ people: await inbox.people() })),
+  );
+
+  server.registerTool(
+    'read_email_thread',
+    {
+      title: 'Read email thread',
+      description: 'Every message in one Gmail thread (by the thread id list_inbox gives).',
+      inputSchema: { threadId },
+      annotations: { readOnlyHint: true },
+    },
+    tool(({ threadId }) => inbox.thread(threadId)),
+  );
+
+  server.registerTool(
+    'reply_to_email',
+    {
+      title: 'Reply to email',
+      description:
+        'Send a reply in a Gmail thread, from the user, to the last person who wrote. This sends real email: show the ' +
+        'user the exact text and get a clear yes first. Replying to someone they are waiting on counts as chasing them.',
+      inputSchema: { threadId, text: z.string().trim().min(1).max(20000) },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    tool(({ threadId, text }) => inbox.reply(threadId, text)),
+  );
+
+  server.registerTool(
+    'archive_email',
+    {
+      title: 'Archive email thread',
+      description: 'Archive a Gmail thread (out of the inbox, not deleted).',
+      inputSchema: { threadId },
+    },
+    tool(async ({ threadId }) => {
+      await inbox.archive(threadId);
+      return { archived: threadId };
+    }),
+  );
+
+  server.registerTool(
+    'email_to_task',
+    {
+      title: 'Email to task',
+      description: 'Make a task from a Gmail thread (kind "task"), or a waiting-on follow-up for its sender (kind "followup"), linked to the thread.',
+      inputSchema: { threadId, kind: z.enum(['task', 'followup']) },
+    },
+    tool(({ threadId, kind }) => inbox.makeTask(threadId, kind)),
+  );
+
+  // ---- Prompts: ready-made conversations in clients that list them.
+
+  server.registerPrompt(
+    'plan_my_day',
+    { title: 'Plan my day', description: 'Look at today, deal with leftovers, and book time for what matters most.' },
+    () => ({
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text:
+              'Help me plan today in Planner. Call get_agenda. Ask me about any blocks in toReview (done or missed). ' +
+              'Then pick the three open tasks that matter most today (due soonest, highest priority) and tell me why, ' +
+              'use propose_schedule with their taskIds, show me the blocks, and book the ones I agree to with apply_schedule. ' +
+              'If something urgent doesn\'t fit before it\'s due, offer make_room.',
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
+    'weekly_review',
+    { title: 'Weekly review', description: 'How the week went, what slipped, and next week\'s plan.' },
+    () => ({
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text:
+              'Run my weekly review in Planner. Call get_insights and weekly_review and tell me in a few lines how the ' +
+              'week went, including any project whose tasks take much longer than I estimate. List overdue tasks and ' +
+              'ask what to do with each (reschedule, move the date, drop). Then check list_waiting for people to chase. ' +
+              'Finally offer plan_week for next week.',
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
+    'triage_inbox',
+    { title: 'Triage inbox', description: 'Turn email into tasks and follow-ups, and chase people you\'re waiting on.' },
+    () => ({
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text:
+              'Go through my Planner inbox with me. Call list_inbox. Start with people I\'m waiting on who replied. ' +
+              'For each person with unread mail, summarise it in a line and suggest one action: make a task ' +
+              '(email_to_task), a follow-up, a reply (draft it and show me before reply_to_email), or archive. ' +
+              'Do nothing that sends email without my clear yes.',
+          },
+        },
+      ],
+    }),
   );
 
   return server;
@@ -682,7 +888,7 @@ export function mcpHandler(planner: Planner) {
       res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null });
       return;
     }
-    const server = buildMcpServer(planner);
+    const server = buildMcpServer(planner, { readOnly: res.locals.mcpScope === 'read' });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on('close', () => {
       void transport.close();

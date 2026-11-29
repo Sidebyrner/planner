@@ -48,7 +48,7 @@ class GoogleAccount {
   }
 
   get connected(): boolean {
-    return this.configured && !!this.store.getValue<Tokens>(this.tokenKey);
+    return this.configured && !!this.store.getSecret<Tokens>(this.tokenKey);
   }
 
   authUrl(state: string): string {
@@ -77,7 +77,7 @@ class GoogleAccount {
 
   /** The scopes Google granted, as recorded at sign-in. */
   protected grantedScope(): string {
-    return this.store.getValue<Tokens>(this.tokenKey)?.scope ?? '';
+    return this.store.getSecret<Tokens>(this.tokenKey)?.scope ?? '';
   }
 
   protected clearTokens(): void {
@@ -106,12 +106,12 @@ class GoogleAccount {
       expiresAt: Date.now() + (data.expires_in ?? 3600) * 1000,
       scope: data.scope ?? scope,
     };
-    this.store.setValue(this.tokenKey, tokens);
+    this.store.setSecret(this.tokenKey, tokens);
     return tokens;
   }
 
   protected async accessToken(): Promise<string> {
-    let tokens = this.store.getValue<Tokens>(this.tokenKey);
+    let tokens = this.store.getSecret<Tokens>(this.tokenKey);
     if (!tokens) throw new UserError('Google is not connected.');
     if (tokens.expiresAt - 60_000 < Date.now()) {
       const data = await this.tokenRequest({ grant_type: 'refresh_token', refresh_token: tokens.refreshToken });
