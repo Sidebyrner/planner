@@ -129,6 +129,31 @@ Generate the token and secret with `openssl rand -base64 32`. Add `GOOGLE_CLIENT
 
 In production the server refuses to start without `APP_PASSWORD`, `MCP_TOKEN` and `SESSION_SECRET`. Keep it to a single machine: the database is one file on one volume.
 
+### Backups and export
+
+The server copies its database once a night (between 02:00 and 06:00 server time, or straight away if the newest copy is more than 30 hours old) with SQLite's `VACUUM INTO`, which is safe while the app is running. Copies are named `planner-2026-11-29T031500Z.db`.
+
+- `BACKUP_DIR`: where copies go. Default: a `backups/` folder next to `DATABASE_PATH` (on Proxmox, `/var/lib/planner/backups`). Put it on a different disk, or sync it off the machine, if you want it to survive losing that disk. With the systemd unit, a folder outside `/var/lib/planner` also needs adding to `ReadWritePaths`.
+- `BACKUP_KEEP`: how many copies to keep (default 14). Older ones are deleted.
+
+To restore one, stop the server, replace `DATABASE_PATH` with the copy (and delete any `planner.db-wal` and `planner.db-shm` beside it), and start it again.
+
+Three endpoints, behind the same sign-in as the rest of `/api`:
+
+- `GET /api/export`: everything as one JSON file (tasks, events and projects as their database rows, plus settings). Google and Gmail tokens and sign-in state are left out, so after moving to a new server you connect Google again. The web app's Settings has an **Export data** link to it.
+- `POST /api/import`: loads an export (sent as the JSON body) into an empty Planner. If there are already tasks, events or projects it refuses with 409; add `?replace=true` to wipe them and load the export instead. All or nothing.
+- `POST /api/backup`: takes a database copy now and returns its file name.
+
+```bash
+curl -b cookies.txt https://YOUR-HOST/api/export -o planner-export.json
+```
+
+```bash
+curl -b cookies.txt -H 'content-type: application/json' --data-binary @planner-export.json 'https://YOUR-HOST/api/import?replace=true'
+```
+
+Sign in first to get the cookie (`curl -c cookies.txt -H 'content-type: application/json' -d '{"password":"..."}' https://YOUR-HOST/api/login`).
+
 ### Self-hosted on Proxmox with Tailscale
 
 The running instance lives in an unprivileged Debian 12 LXC (container 109, `planner`) on a Proxmox host:
@@ -139,7 +164,7 @@ The running instance lives in an unprivileged Debian 12 LXC (container 109, `pla
 - Tailscale in the container, with two front doors:
   - `https://<host>.<tailnet>.ts.net:8443`: the web app and `/api`, tailnet only (`tailscale serve --https=8443`). This is `PUBLIC_URL` and the address the iOS and macOS apps use.
   - `https://<host>.<tailnet>.ts.net/mcp`: public through Tailscale Funnel on port 443, `/mcp` only, so claude.ai connectors (which call from Anthropic's cloud) can reach it. Every other path is 404 there, and `/mcp` requires `MCP_TOKEN`.
-- Nightly `vzdump` snapshot of the container on the Proxmox host.
+- Nightly database copies in `/var/lib/planner/backups` (see [Backups and export](#backups-and-export)), plus a nightly `vzdump` snapshot of the container on the Proxmox host.
 
 To connect Claude: claude.ai → Customize → Connectors → Add custom connector, URL `https://<host>.<tailnet>.ts.net/mcp`, no sign-in, request header `Authorization: Bearer <MCP_TOKEN>`. It then works on the web and in the mobile apps.
 
@@ -156,6 +181,8 @@ src/server/planner.ts   every operation; the API and MCP server both call this
 src/server/api.ts       JSON API for the web app
 src/server/mcp.ts       MCP tools
 src/server/auth.ts      password login cookie, MCP and device bearer tokens
+src/server/backup.ts    nightly VACUUM INTO copies and rotation
+src/server/export.ts    JSON export and import of your data
 src/web/                React UI
 ```
 
