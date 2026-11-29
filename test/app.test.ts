@@ -635,8 +635,9 @@ describe('Gmail replies', () => {
     expect(replied.replySnippet).toBe("Here's the quote & dates");
     expect(state.gmail.lastCheckAt).toBeTruthy();
 
-    // Chasing again (a new follow-up date while still waiting) starts a fresh wait.
-    const { body: chased } = await api('PATCH', `/api/tasks/${task.id}`, { followUpAt: new Date(Date.now() + 2 * 86400_000).toISOString() });
+    // Chasing again (a new follow-up date while still waiting) starts a fresh wait. A day past the
+    // current one: "now + 2 days" can land on the same millisecond as the date set at creation.
+    const { body: chased } = await api('PATCH', `/api/tasks/${task.id}`, { followUpAt: new Date(Date.parse(task.followUpAt) + 86400_000).toISOString() });
     expect(chased.repliedAt).toBeNull();
     expect(Date.parse(chased.waitingSince)).toBeGreaterThan(Date.parse(task.waitingSince) - 1);
 
