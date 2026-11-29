@@ -7,6 +7,7 @@ struct TaskDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let task: PlannerTask
 
+    @State private var confirmingDelete = false
     @State private var title: String
     @State private var notes: String
     @State private var projectId: String?
@@ -187,12 +188,17 @@ struct TaskDetailView: View {
                 }
 
                 Section {
-                    Button("Delete Task", role: .destructive) {
-                        Task {
-                            await model.delete(task)
-                            dismiss()
+                    Button("Delete Task", role: .destructive) { confirmingDelete = true }
+                        .confirmationDialog("Delete “\(task.title)”?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                            Button("Delete Task", role: .destructive) {
+                                Task {
+                                    await model.delete(task)
+                                    dismiss()
+                                }
+                            }
+                        } message: {
+                            Text("Its booked time comes off the calendar too. This can't be undone.")
                         }
-                    }
                 }
             }
             .formStyle(.grouped)

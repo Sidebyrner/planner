@@ -273,8 +273,8 @@ export function EventDialog(props: {
   // Moving the start keeps the length, the way every calendar does.
   const changeStart = (v: string) => {
     if (v && start && end) {
-      const len = new Date(end).getTime() - new Date(start).getTime();
-      setEnd(toLocalInput(new Date(new Date(v).getTime() + len)));
+      const len = Date.parse(fromLocalInput(end)) - Date.parse(fromLocalInput(start));
+      setEnd(toLocalInput(new Date(Date.parse(fromLocalInput(v)) + len)));
     }
     setStart(v);
   };

@@ -224,6 +224,12 @@ final class AppModel {
         Task { await sync() }
     }
 
+    /// Sync unless one went through in the last `seconds` (several windows each run a timer).
+    func syncIfStale(olderThan seconds: TimeInterval) async {
+        guard Date().timeIntervalSince(lastSyncAt ?? .distantPast) > seconds else { return }
+        await sync()
+    }
+
     /// Apple Calendar changed. Our own writes also land here, so skip the echo
     /// that arrives right after a sync.
     func calendarChanged() {
@@ -318,6 +324,9 @@ final class AppModel {
     func toggleDone(_ task: PlannerTask) async {
         await send(.updateTask(id: task.id, patch: TaskPatch(status: task.isDone ? .todo : .done)))
     }
+
+    /// A task someone asked to delete, waiting for them to confirm (see ContentView).
+    var taskToDelete: PlannerTask?
 
     func delete(_ task: PlannerTask) async {
         await send(.deleteTask(id: task.id))
@@ -499,6 +508,13 @@ final class AppModel {
         guard !event.isReadOnly else { return }
         let length = event.endAt.timeIntervalSince(event.startAt)
         await perform { _ = try await $0.updateEvent(id: event.id, EventPatch(startAt: start, endAt: start.addingTimeInterval(length))) }
+    }
+
+    /// Change when an event ends (dragging its bottom edge), keeping at least 15 minutes.
+    func setEnd(_ event: CalEvent, _ end: Date) async {
+        guard !event.isReadOnly else { return }
+        let end = max(end, event.startAt.addingTimeInterval(15 * 60))
+        await perform { _ = try await $0.updateEvent(id: event.id, EventPatch(endAt: end)) }
     }
 
     var waitingTasks: [PlannerTask] {

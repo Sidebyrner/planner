@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { seriesKey, type CalEvent, type FreeSlot, Project, type ProposedBlock, type ScheduleProposal, type Settings, type Task, type TimeWindow, type WorkRange } from '../shared/types.js';
+import { seriesKey, workRanges, type CalEvent, type FreeSlot, Project, type ProposedBlock, type ScheduleProposal, type Settings, type Task, type TimeWindow, type WorkRange } from '../shared/types.js';
 
 const MIN = 60_000;
 const SNAP_MIN = 15;
@@ -60,10 +60,7 @@ export function windowsFrom(rules: TimeWindow[], zone: string, from: number, to:
 }
 
 /** The working-hours ranges in force: per-day ranges if set, else the single weekly range. */
-export function workRanges(settings: Settings): WorkRange[] {
-  if (settings.workHours?.length) return settings.workHours;
-  return [{ days: settings.workDays, start: settings.workStart, end: settings.workEnd }];
-}
+export { workRanges };
 
 /**
  * Working-hour windows between `from` and `to`, in the user's timezone.

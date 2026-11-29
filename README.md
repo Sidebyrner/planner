@@ -57,6 +57,10 @@ Working hours, working days, the longest single block and how far ahead to plan 
 
 Tick a task block on the calendar when it's done: the block is marked done and its task finished. Right-click it (long-press on iPhone) for **Done for now** (the time counts, the task stays open) or **Missed**, which proposes new time to book. Blocks you never mark wait on Today under "Did these happen?"; set **Rebook blocks I don't mark** in Settings to have Planner treat them as missed after a number of hours and book new time itself.
 
+On the calendar you can drag a block's bottom edge to change its length (Mac, iPad, iPhone and web), drag on empty space to add an event (Mac; press and hold on iPhone and iPad), and press and hold a block to move it on iPhone and iPad. The apps also have month and agenda views, and the iPhone flicks between days. The web calendar shows times in Planner's timezone (from Settings) and shades each day's own working hours.
+
+On the Mac, each window keeps its own place; the menu bar has Now & Next and a quick add field; ⌃⌥Space opens Quick Add from any app; **Add to Planner** in the Services menu turns selected text into tasks; and text or links dragged onto the task list become tasks (onto the calendar, booked at that time). The iPad uses the Mac's layout: sidebar with the calendar beside it.
+
 The iPhone and Mac apps keep working without a connection: ticking tasks and blocks, editing and deleting tasks, and quick add are kept on the device and sent, in order, when the server is reachable again.
 
 ## Connect an agent (MCP)

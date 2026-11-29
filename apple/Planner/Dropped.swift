@@ -1,0 +1,44 @@
+import Foundation
+import PlannerKit
+
+/// Text and links dragged in from other apps (or sent through the Mac's Services menu).
+extension AppModel {
+    /// Turns each dropped item into a task: a link becomes a 15-minute task carrying it, text is
+    /// read like a typed line (so "#tag", "by Friday" and "2h" work). With `start`, each task is
+    /// also booked at that time on the calendar, one after another.
+    @discardableResult
+    func addDropped(_ items: [String], at start: Date? = nil) async -> Int {
+        var added = 0
+        var cursor = start
+        for raw in items {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            if let url = URL(string: text), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), let host = url.host() {
+                let name = host.replacingOccurrences(of: "www.", with: "")
+                let path = url.path().split(separator: "/").last.map { " · \($0.replacingOccurrences(of: "-", with: " "))" } ?? ""
+                let draft = TaskDraft(title: "Read \(name)\(path)".prefix(200).description, estimateMin: 15, links: [TaskLink(label: name, url: text)])
+                guard let task = await createTask(draft) else { continue }
+                added += 1
+                if let at = cursor, await book(task, at: at, minutes: task.estimateMin) {
+                    cursor = at.addingTimeInterval(Double(task.estimateMin) * 60)
+                }
+            } else if let at = cursor {
+                // A time was chosen by where it was dropped, so the line is just the task.
+                let lines = text.split(separator: "\n", maxSplits: 1).map(String.init)
+                let draft = TaskDraft(title: String(lines[0].prefix(200)), notes: lines.count > 1 ? lines[1] : nil)
+                guard let task = await createTask(draft) else { continue }
+                added += 1
+                if await book(task, at: at, minutes: task.estimateMin) {
+                    cursor = at.addingTimeInterval(Double(task.estimateMin) * 60)
+                }
+            } else {
+                // One task per line, each read like the add field.
+                for line in text.split(whereSeparator: \.isNewline).prefix(20) {
+                    let line = line.trimmingCharacters(in: .whitespaces)
+                    if !line.isEmpty, await capture(String(line.prefix(500))) { added += 1 }
+                }
+            }
+        }
+        return added
+    }
+}
