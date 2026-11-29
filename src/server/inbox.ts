@@ -4,7 +4,12 @@ import type { InboxConversation, InboxMessage, InboxPerson, InboxThread, Task } 
 import { decodeEntities, type Gmail } from './google.js';
 import type { Planner } from './planner.js';
 
-const PRIMARY = 'in:inbox category:primary newer_than:30d';
+/**
+ * The last 30 days of the inbox, leaving out Gmail's Promotions, Social, Updates and Forums.
+ * With inbox tabs on that's the Primary tab; with them off (or Priority Inbox), where nothing
+ * is filed under "primary", it's the whole inbox rather than nothing.
+ */
+const PRIMARY = 'in:inbox newer_than:30d -category:promotions -category:social -category:updates -category:forums';
 const CACHE_MS = 60_000;
 
 export class GmailNotConnected extends UserError {
