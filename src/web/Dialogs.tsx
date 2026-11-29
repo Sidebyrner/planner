@@ -665,6 +665,15 @@ export function SettingsDialog(props: {
           </button>
         </div>
 
+        <h3>Your data</h3>
+        <p className="hint">
+          Download everything (tasks, events, projects and settings) as one JSON file. Google and Gmail sign-ins are not
+          included. The server also keeps a copy of its database every night.
+        </p>
+        <a className="btn" href="/api/export" download>
+          Export data
+        </a>
+
         {error && <p className="form-error">{error}</p>}
         <footer>
           {props.canSignOut && (
