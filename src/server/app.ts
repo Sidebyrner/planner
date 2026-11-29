@@ -3,6 +3,7 @@ import express, { type Express } from 'express';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { apiRouter } from './api.js';
+import type { BackupConfig } from './backup.js';
 import { Auth, type AuthConfig } from './auth.js';
 import { Gmail, GoogleCalendar, type GoogleConfig } from './google.js';
 import { mcpHandler } from './mcp.js';
@@ -19,6 +20,8 @@ export interface AppConfig {
   fetchFn?: typeof fetch;
   /** POST block.started here as each task block begins. */
   webhook?: WebhookConfig;
+  /** Where nightly and on-demand database copies go. */
+  backup?: BackupConfig;
 }
 
 export function createApp(config: AppConfig): { app: Express; planner: Planner; watcher: BlockWatcher | null } {
@@ -31,13 +34,15 @@ export function createApp(config: AppConfig): { app: Express; planner: Planner; 
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  // A device sync can carry a few thousand calendar events.
-  app.use(express.json({ limit: '5mb' }));
+  // A device sync can carry a few thousand calendar events; an import carries everything.
+  const json = express.json({ limit: '5mb' });
+  const bigJson = express.json({ limit: '100mb' });
+  app.use((req, res, next) => (req.path === '/api/import' ? bigJson : json)(req, res, next));
   app.use(cookieParser());
 
   app.get('/healthz', (_req, res) => void res.json({ ok: true }));
   app.all('/mcp', auth.requireMcpToken, mcpHandler(planner));
-  app.use('/api', apiRouter(planner, auth));
+  app.use('/api', apiRouter(planner, auth, config.backup));
 
   if (config.staticDir && existsSync(config.staticDir)) {
     app.use(express.static(config.staticDir));

@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createApp } from './app.js';
 import { randomToken } from './auth.js';
+import { backupIfDue } from './backup.js';
 
 const env = process.env;
 const production = env.NODE_ENV === 'production';
@@ -20,6 +21,10 @@ if (production) {
 }
 
 mkdirSync(dirname(dbPath), { recursive: true });
+const backup = {
+  dir: resolve(env.BACKUP_DIR ?? join(dirname(dbPath), 'backups')),
+  keep: Math.max(1, Number(env.BACKUP_KEEP ?? 14) || 14),
+};
 
 const { app, planner, watcher } = createApp({
   dbPath,
@@ -37,14 +42,27 @@ const { app, planner, watcher } = createApp({
   },
   staticDir: join(import.meta.dirname, '../web'),
   webhook: env.WEBHOOK_URL ? { url: env.WEBHOOK_URL, secret: env.WEBHOOK_SECRET } : undefined,
+  backup,
 });
 watcher?.start();
 // Look for replies from people you're waiting on, if Gmail is connected.
 setInterval(() => void planner.checkRepliesIfStale().catch(() => {}), 10 * 60 * 1000).unref();
+// A copy of the database once a day (checked hourly, so a restart can't skip one), keeping the last BACKUP_KEEP.
+const runBackup = () => {
+  try {
+    const done = backupIfDue(planner.store, backup);
+    if (done) console.log(`Backed up the database to ${done.path}${done.deleted.length ? `, removed ${done.deleted.length} old` : ''}.`);
+  } catch (err) {
+    console.error('Backup failed:', err);
+  }
+};
+runBackup();
+setInterval(runBackup, 60 * 60 * 1000).unref();
 
 const onListening = () => {
   console.log(`Planner running at ${publicUrl} (listening on ${host ?? 'all interfaces'}:${port})`);
   console.log(`MCP endpoint: ${publicUrl}/mcp`);
+  console.log(`Daily backups in ${backup.dir} (keeping ${backup.keep}).`);
   if (watcher) console.log('Sending block.started to WEBHOOK_URL as task blocks begin.');
   if (!env.APP_PASSWORD) console.log('No APP_PASSWORD set: the app is open to anyone who can reach this port.');
 };

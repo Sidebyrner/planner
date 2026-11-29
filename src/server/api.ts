@@ -2,7 +2,9 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod';
 import { PROJECT_COLORS, type AppState } from '../shared/types.js';
 import { randomToken, type Auth } from './auth.js';
+import { backupDatabase, type BackupConfig } from './backup.js';
 import { DeviceSync, syncDevice } from './device.js';
+import { exportData, ImportRefused, importData, type ExportData } from './export.js';
 import { Inbox } from './inbox.js';
 import { NotFound, ReadOnly, TimezoneUnset, type Planner } from './planner.js';
 
@@ -138,7 +140,7 @@ const h = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => 
     .catch(next);
 };
 
-export function apiRouter(planner: Planner, auth: Auth): Router {
+export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): Router {
   const r = Router();
   const inbox = new Inbox(planner, planner.gmail);
 
@@ -264,6 +266,34 @@ export function apiRouter(planner: Planner, auth: Auth): Router {
   r.put('/device/events', h((req) => syncDevice(planner, DeviceSync.parse(req.body))));
 
   r.put('/settings', h((req) => planner.setSettings(SettingsPatch.parse(req.body))));
+
+  // ---- Your data: export, import, backups
+
+  r.get('/export', h((_req, res) => {
+    const data = exportData(planner.store);
+    res.setHeader('Content-Disposition', `attachment; filename="planner-export-${data.exportedAt.slice(0, 10)}.json"`);
+    return data;
+  }));
+
+  r.post('/import', h((req, res) => {
+    const body = req.body as ExportData;
+    const settings = SettingsPatch.parse(body?.settings ?? {});
+    try {
+      const imported = importData(planner.store, { ...body, settings: { ...planner.getSettings(), ...settings } }, {
+        replace: req.query.replace === 'true',
+      });
+      return { ok: true, imported };
+    } catch (err) {
+      if (err instanceof ImportRefused) return res.status(409).json({ error: err.message });
+      throw err;
+    }
+  }));
+
+  r.post('/backup', h((_req, res) => {
+    if (!backup) return res.status(400).json({ error: 'Backups are not set up on this server.' });
+    const { file, deleted } = backupDatabase(planner.store, backup);
+    return { ok: true, file, deleted };
+  }));
 
   // ---- Google Calendar
 
