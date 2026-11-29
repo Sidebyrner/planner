@@ -1,5 +1,6 @@
 import { DateTime } from 'luxon';
 import { UserError } from './errors.js';
+import { randomUUID } from 'node:crypto';
 import type { InboxConversation, InboxMessage, InboxPerson, InboxThread, Task } from '../shared/types.js';
 import { decodeEntities, type Gmail } from './google.js';
 import type { Planner } from './planner.js';
@@ -17,6 +18,23 @@ export class GmailNotConnected extends UserError {
     super('Gmail is not connected. Connect it from the Inbox in the app or from Settings.');
   }
 }
+
+/** What a task made from an email can carry; anything left out comes from the email itself. */
+export interface EmailTaskFields {
+  title?: string;
+  notes?: string;
+  dueAt?: string | null;
+  estimateMin?: number;
+  priority?: number;
+  projectId?: string | null;
+  /** Steps, in order. */
+  checklist?: string[];
+  /** Someone else has to act: a waiting-on follow-up instead of a task to do. */
+  waitingOn?: string;
+}
+
+/** The thread in Gmail on the web (opens the Gmail app on a phone that has it). */
+export const gmailLink = (threadId: string) => `https://mail.google.com/mail/#all/${threadId}`;
 
 interface Address {
   name: string;
@@ -107,6 +125,11 @@ export class Inbox {
     this.cache = null;
   }
 
+  /** The open task made from this thread, if any. */
+  private taskForThread(threadId: string): Task | undefined {
+    return this.planner.listTasks({ externalRef: threadId }).find((t) => t.source === 'gmail' && t.status !== 'done');
+  }
+
   private openTasksFor(email: string): Task[] {
     const e = email.toLowerCase();
     return this.planner.listTasks().filter((t) => t.status !== 'done' && t.contact?.email?.toLowerCase() === e);
@@ -136,13 +159,18 @@ export class Inbox {
       const who = this.otherParty(messages, me);
       if (!who) continue;
       const last = messages[messages.length - 1];
+      const labels = new Set(messages.flatMap((m) => m.labelIds ?? []));
+      const captureLabel = gmail.knownLabelId;
       const thread: InboxThread = {
         id: String(t.id),
         subject: header(messages[0], 'Subject'),
         snippet: decodeEntities(String(last.snippet ?? '')),
         lastAt: new Date(Number(last.internalDate ?? Date.now())).toISOString(),
-        unread: messages.some((m) => (m.labelIds ?? []).includes('UNREAD')),
+        unread: labels.has('UNREAD'),
         messageCount: messages.length,
+        flagged: labels.has('STARRED') || (!!captureLabel && labels.has(captureLabel)),
+        taskId: null,
+        lastFromMe: parseAddress(header(last, 'From')).email === me,
       };
       const person = byEmail.get(who.email) ?? { email: who.email, name: who.name, lastAt: thread.lastAt, unread: 0, threads: [], taskIds: [] };
       person.threads.push(thread);
@@ -158,7 +186,11 @@ export class Inbox {
 
   /** Fresh task links on every call, and people you're waiting on first. */
   private withTasks(people: InboxPerson[]): InboxPerson[] {
-    const linked = people.map((p) => ({ ...p, taskIds: this.openTasksFor(p.email).map((t) => t.id) }));
+    const linked = people.map((p) => ({
+      ...p,
+      taskIds: this.openTasksFor(p.email).map((t) => t.id),
+      threads: p.threads.map((t) => ({ ...t, taskId: this.taskForThread(t.id)?.id ?? null })),
+    }));
     const waiting = (p: InboxPerson) => this.openTasksFor(p.email).some((t) => t.waitingOn);
     return linked.sort((a, b) => Number(waiting(b)) - Number(waiting(a)) || b.lastAt.localeCompare(a.lastAt));
   }
@@ -180,9 +212,9 @@ export class Inbox {
     return { id: String(t.id), subject: header(t.messages?.[0] ?? {}, 'Subject'), messages };
   }
 
-  async reply(id: string, text: string): Promise<InboxConversation> {
+  /** A plain-text reply to the last person who wrote in the thread, ready for Gmail. */
+  private async replyMessage(id: string, text: string): Promise<{ raw: string; to: Address }> {
     const gmail = this.client();
-    if (!gmail.canReply) throw new UserError('Reconnect Gmail to send replies.');
     const me = await gmail.myEmail();
     const t = await gmail.getThread(id, 'metadata');
     const messages: any[] = t.messages ?? [];
@@ -203,7 +235,32 @@ export class Inbox {
       '',
       text,
     ].join('\r\n');
-    await gmail.send(Buffer.from(raw, 'utf8').toString('base64url'), id);
+    return { raw: Buffer.from(raw, 'utf8').toString('base64url'), to };
+  }
+
+  /** Saves a reply as a Gmail draft. Nothing is sent: the user reviews it in Gmail. */
+  async draft(id: string, text: string): Promise<{ draftId: string; threadId: string; to: string }> {
+    const gmail = this.client();
+    if (!gmail.canReply) throw new UserError('Reconnect Gmail to save drafts from here.');
+    const { raw, to } = await this.replyMessage(id, text);
+    const { id: draftId } = await gmail.createDraft(raw, id);
+    return { draftId, threadId: id, to: to.email };
+  }
+
+  /** Stars (or unstars) a thread, the same as in Gmail. A starred thread becomes a task. */
+  async flag(id: string, flagged: boolean): Promise<void> {
+    const gmail = this.client();
+    if (!gmail.canReply) throw new UserError('Reconnect Gmail to star emails from here.');
+    if (flagged) await gmail.modifyThread(id, [], ['STARRED']);
+    else await gmail.modifyThread(id, ['STARRED', ...(gmail.knownLabelId ? [gmail.knownLabelId] : [])]);
+    this.clearCache();
+  }
+
+  async reply(id: string, text: string): Promise<InboxConversation> {
+    const gmail = this.client();
+    if (!gmail.canReply) throw new UserError('Reconnect Gmail to send replies.');
+    const { raw, to } = await this.replyMessage(id, text);
+    await gmail.send(raw, id);
     this.clearCache();
 
     // Writing to someone you're waiting on counts as chasing them: check again in two days.
@@ -229,21 +286,80 @@ export class Inbox {
     this.clearCache();
   }
 
-  async makeTask(id: string, kind: 'task' | 'followup'): Promise<Task> {
+  /**
+   * A task from an email thread, linked back to it: the subject as the title, who and when in the
+   * notes, the sender as the contact, and a link to the thread in Gmail. `fields` override any of
+   * it (Claude fills them in after reading the email). "followup" makes it a waiting-on follow-up.
+   */
+  async makeTask(id: string, kind: 'task' | 'followup', fields: EmailTaskFields = {}): Promise<Task> {
     const gmail = this.client();
     const me = await gmail.myEmail();
     const t = await gmail.getThread(id, 'metadata');
     const messages: any[] = t.messages ?? [];
+    if (!messages.length) throw new UserError('That email thread is empty.');
     const who = this.otherParty(messages, me);
-    const title = cleanSubject(header(messages[0] ?? {}, 'Subject')) || (who ? `Email from ${who.name}` : 'Email');
+    const last = messages[messages.length - 1];
+    const subject = cleanSubject(header(messages[0], 'Subject'));
+    const title = fields.title?.trim() || subject || (who ? `Email from ${who.name}` : 'Email');
+    const when = DateTime.fromMillis(Number(last.internalDate ?? Date.now()), { zone: this.planner.getSettings().timezone || 'UTC' });
+    const notes =
+      fields.notes ??
+      [`From ${who ? `${who.name} <${who.email}>` : 'unknown'}, ${when.toFormat('ccc d LLL, h:mm a')}`, decodeEntities(String(last.snippet ?? ''))]
+        .filter(Boolean)
+        .join('\n\n');
+    const waitingOn = fields.waitingOn?.trim() || (kind === 'followup' && who ? who.name || who.email : undefined);
     const task = this.planner.createTask({
       title: title.slice(0, 300),
+      notes: notes.slice(0, 5000),
       source: 'gmail',
       externalRef: id,
       contact: who ? { name: who.name || who.email, email: who.email } : null,
-      ...(kind === 'followup' && who ? { status: 'waiting' as const, waitingOn: who.name || who.email } : {}),
+      links: [{ label: 'Email', url: gmailLink(id) }],
+      ...(fields.dueAt !== undefined ? { dueAt: fields.dueAt } : {}),
+      ...(fields.estimateMin ? { estimateMin: fields.estimateMin } : {}),
+      ...(fields.priority ? { priority: fields.priority } : {}),
+      ...(fields.projectId !== undefined ? { projectId: fields.projectId } : {}),
+      ...(fields.checklist?.length ? { checklist: fields.checklist.map((text) => ({ id: randomUUID(), text, done: false })) } : {}),
+      ...(waitingOn ? { status: 'waiting' as const, waitingOn } : {}),
     });
     this.clearCache();
     return task;
+  }
+
+  /**
+   * Starred threads and threads with the capture label become tasks, once each: a thread that
+   * already has an open task is skipped. Finishing the task takes the star and label off again
+   * (Planner.updateTask), so starring it later makes a new one.
+   *
+   * The first check only notes what is flagged already, so years of old stars don't all turn
+   * into tasks at once; those count again once they've been unstarred and starred anew.
+   */
+  async captureFlagged(): Promise<Task[]> {
+    const gmail = this.gmail;
+    if (!gmail?.canReply) return [];
+    const { gmailCapture, gmailLabel } = this.planner.getSettings();
+    const parts: string[] = [];
+    if (gmailCapture.starred) parts.push('is:starred');
+    if (gmailCapture.label && gmailLabel) {
+      await gmail.labelId(gmailLabel); // make sure it exists, so it can be picked in Gmail
+      parts.push(`label:${gmailLabel.trim().toLowerCase().replace(/[\s/]+/g, '-')}`);
+    }
+    if (!parts.length) return [];
+    const ids = await gmail.listThreadIds(`(${parts.join(' OR ')}) newer_than:90d`, 50);
+    const store = this.planner.store;
+    const before = store.getValue<string[]>('gmail_capture_before');
+    if (!before) {
+      store.setValue('gmail_capture_before', ids);
+      return [];
+    }
+    // Old stars that have since come off can be captured if they're starred again.
+    const stillOld = before.filter((id) => ids.includes(id));
+    if (stillOld.length !== before.length) store.setValue('gmail_capture_before', stillOld);
+    const made: Task[] = [];
+    for (const id of ids) {
+      if (stillOld.includes(id) || this.taskForThread(id)) continue;
+      made.push(await this.makeTask(id, 'task'));
+    }
+    return made;
   }
 }

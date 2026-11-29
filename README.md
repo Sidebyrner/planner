@@ -126,6 +126,19 @@ The iPhone and Mac apps have an **Inbox** tab: your Gmail inbox from the last 30
 1. In the same Google Cloud project, enable the **Gmail API** and add the scopes `https://www.googleapis.com/auth/gmail.modify` and `https://www.googleapis.com/auth/gmail.send` to the consent screen. Gmail uses the same client ID, secret and redirect URI as Calendar.
 2. In the app, open **Inbox** and tap **Connect Gmail** (or use **Connect Gmail** in the web app's Settings). Google's sign-in sheet opens and brings you back to the app.
 
+While the Google consent screen is in **Testing**, only its test users can connect and the connection lasts 7 days; publish it (Google Auth Platform › Audience › **Publish app**, after filling in the app name and contact emails on **Branding**) to keep it. Google then shows "Google hasn't verified this app" when you connect: choose **Advanced › Go to …** — it's your own app.
+
+### Email to tasks
+
+- **Star an email in Gmail** (on any device), or give it the label **Planner**, and within two minutes Planner makes it a task: the subject as the title, who sent it and the start of the email in the notes, the sender as the contact, and an **Email** link back to the thread. The email stays in your inbox. Finishing the task takes the star and label off in Gmail, so starring it again later makes a new task. Emails already starred when capture first runs aren't turned into tasks (so old stars don't flood in); unstar and star one again to capture it. Planner creates the label the first time; turn either way off, or rename the label, in Settings (web: Settings › Gmail; apps: Settings › Email to tasks).
+- **Make task** on a thread (web Inbox, or the apps' conversation view) opens a sheet with the title, project, priority, estimate, due date and notes filled in from the email, an option to make it a "waiting on them" follow-up instead, and **Book time for it now**. A task made from an email has **Open email** (in Planner) and the Gmail link.
+
+### Claude and your email, with no API charges
+
+Claude works on your inbox through Planner's MCP endpoint, on your Claude plan (no Anthropic API key, nothing billed per call): `list_inbox` (filters: unread, flagged, untasked, needs_reply), `read_email_thread`, `email_to_task` (Claude fills in an action title, due date, estimate, priority, project and steps from what it read), `create_email_draft` (saves a reply as a Gmail draft for you to send), `flag_email`, `archive_email`, and `reply_to_email` (sends; Claude is told to get your yes first). The prompts **emails_to_tasks** and **triage_inbox** run the whole pass.
+
+To have Claude do it every day, set up a scheduled task in Claude (claude.ai or the Claude app: Scheduled tasks; or Claude Code: `/schedule`) with the Planner connector and an instruction like: *"Run Planner's emails_to_tasks: turn email that needs doing into tasks with dates and estimates, and save reply drafts. Don't send anything."* It runs on your plan's usage, like any other conversation.
+
 A connection made before replies were added is read-only; the Inbox offers **Reconnect Gmail** to upgrade it. Planner checks for replies every ten minutes and when you open the app, for follow-ups that have the person's email address. Text messages can't be read by any app on iOS, so replies by text still need a tap on **Got it**.
 
 ## Host it

@@ -384,11 +384,24 @@ public struct Settings: Codable, Hashable, Sendable {
     public var dailyCapMin: Int = 0
     /// Kept free inside working hours (lunch).
     public var breaks: [TimeWindow] = []
+    /// Gmail threads that become tasks on their own: starred, and with `gmailLabel`.
+    public var gmailCapture: GmailCapture = GmailCapture()
+    public var gmailLabel: String = "Planner"
+}
+
+public struct GmailCapture: Codable, Hashable, Sendable {
+    public var starred: Bool
+    public var label: Bool
+
+    public init(starred: Bool = true, label: Bool = true) {
+        self.starred = starred
+        self.label = label
+    }
 }
 
 extension Settings {
     private enum CodingKeys: String, CodingKey {
-        case timezone, timezoneConfirmed, workStart, workEnd, workDays, maxBlockMin, horizonDays, bufferMin, bufferMinEventMin, rebookAfterHours, dailyCapMin, breaks
+        case timezone, timezoneConfirmed, workStart, workEnd, workDays, maxBlockMin, horizonDays, bufferMin, bufferMinEventMin, rebookAfterHours, dailyCapMin, breaks, gmailCapture, gmailLabel
     }
 
     public init(from decoder: Decoder) throws {
@@ -405,6 +418,8 @@ extension Settings {
         rebookAfterHours = try c.decodeIfPresent(Int.self, forKey: .rebookAfterHours) ?? 0
         dailyCapMin = try c.decodeIfPresent(Int.self, forKey: .dailyCapMin) ?? 0
         breaks = (try? c.decodeIfPresent([TimeWindow].self, forKey: .breaks)) ?? []
+        gmailCapture = (try? c.decodeIfPresent(GmailCapture.self, forKey: .gmailCapture)) ?? GmailCapture()
+        gmailLabel = try c.decodeIfPresent(String.self, forKey: .gmailLabel) ?? "Planner"
     }
 }
 
@@ -589,6 +604,14 @@ public struct InboxThread: Codable, Hashable, Sendable, Identifiable {
     public var lastAt: Date
     public var unread: Bool
     public var messageCount: Int
+    /// Starred or carrying the Planner label (it becomes a task). Optional for older servers.
+    public var flagged: Bool? = nil
+    /// The open task made from this thread.
+    public var taskId: String? = nil
+    /// You wrote the last message.
+    public var lastFromMe: Bool? = nil
+
+    public var isFlagged: Bool { flagged ?? false }
 }
 
 /// Everyone who's emailed you lately, with their threads, like a Messages list.
@@ -848,12 +871,17 @@ public struct SettingsPatch: Encodable, Hashable, Sendable {
     public var rebookAfterHours: Int?
     public var dailyCapMin: Int?
     public var breaks: [TimeWindow]?
+    public var gmailCapture: GmailCapture?
+    public var gmailLabel: String?
 
     public init(
         timezone: String? = nil, timezoneConfirmed: Bool? = nil, workStart: String? = nil, workEnd: String? = nil, workDays: [Int]? = nil,
         maxBlockMin: Int? = nil, horizonDays: Int? = nil, bufferMin: Int? = nil, bufferMinEventMin: Int? = nil, rebookAfterHours: Int? = nil,
-        dailyCapMin: Int? = nil, breaks: [TimeWindow]? = nil
+        dailyCapMin: Int? = nil, breaks: [TimeWindow]? = nil,
+        gmailCapture: GmailCapture? = nil, gmailLabel: String? = nil
     ) {
+        self.gmailCapture = gmailCapture
+        self.gmailLabel = gmailLabel
         self.dailyCapMin = dailyCapMin
         self.breaks = breaks
         self.timezone = timezone

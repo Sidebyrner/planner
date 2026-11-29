@@ -50,6 +50,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [view, setView] = useState<'plan' | 'today' | 'inbox' | 'insights'>('plan');
+  /** A thread to open in the Inbox (a task's "Open email"). */
+  const [focusThread, setFocusThread] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const days = useDayCount();
 
@@ -295,7 +297,17 @@ export function App() {
           onPlanToday={planToday}
         />
       )}
-      {view === 'inbox' && <Inbox gmail={state.gmail} onChanged={() => void reload()} onError={fail} />}
+      {view === 'inbox' && (
+        <Inbox
+          gmail={state.gmail}
+          projects={state.projects}
+          tasks={state.tasks}
+          focusThread={focusThread}
+          onOpenTask={setTaskOpen}
+          onChanged={() => void reload()}
+          onError={fail}
+        />
+      )}
       {view === 'insights' && <Insights onError={fail} />}
 
       {view === 'plan' && (
@@ -377,6 +389,11 @@ export function App() {
         <TaskDialog
           task={taskOpen}
           projects={state.projects}
+          onOpenEmail={(threadId) => {
+            setTaskOpen(null);
+            setFocusThread(threadId);
+            setView('inbox');
+          }}
           onClose={() => setTaskOpen(null)}
           onSave={async (patch) => {
             await actStrict(() => api('PATCH', `/tasks/${taskOpen.id}`, patch));

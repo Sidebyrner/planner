@@ -125,9 +125,119 @@ function RepeatFields({ value, onChange }: { value: Recurrence | null; onChange:
   );
 }
 
+/** What an email becomes: prefilled from it, changed as needed, optionally booked straight away. */
+export interface EmailTaskInput {
+  kind: 'task' | 'followup';
+  title: string;
+  notes?: string;
+  dueAt?: string | null;
+  estimateMin?: number;
+  priority?: number;
+  projectId?: string | null;
+  book: boolean;
+}
+
+/** "Make a task" for an email thread. The email stays in the inbox; the task links back to it. */
+export function EmailTaskDialog(props: {
+  subject: string;
+  from: string;
+  projects: Project[];
+  onSave: (input: EmailTaskInput) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [title, setTitle] = useState(props.subject.replace(/^((re|fwd?|fw)\s*:\s*)+/i, '').trim() || `Email from ${props.from}`);
+  const [projectId, setProjectId] = useState('');
+  const [due, setDue] = useState('');
+  const [estimateMin, setEstimate] = useState(30);
+  const [priority, setPriority] = useState(2);
+  const [notes, setNotes] = useState('');
+  const [waiting, setWaiting] = useState(false);
+  const [book, setBook] = useState(false);
+  const { busy, error, onSubmit } = useSubmit(() =>
+    props.onSave({
+      kind: waiting ? 'followup' : 'task',
+      title: title.trim(),
+      ...(notes.trim() ? { notes: notes.trim() } : {}),
+      dueAt: due ? fromLocalInput(due) : null,
+      estimateMin,
+      priority,
+      projectId: projectId || null,
+      book: book && !waiting,
+    }),
+  );
+  return (
+    <Modal title="Make a task from this email" onClose={props.onClose}>
+      <form onSubmit={onSubmit}>
+        <p className="hint">From {props.from}. The email stays in your inbox, and the task links back to it.</p>
+        <label>
+          Task
+          <input value={title} onChange={(e) => setTitle(e.target.value)} required autoFocus />
+        </label>
+        <div className="row">
+          <label>
+            Project
+            <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              <option value="">No project</option>
+              {props.projects.filter((p) => !p.archived).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {projectLabel(p)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Priority
+            <select value={priority} onChange={(e) => setPriority(Number(e.target.value))}>
+              <option value={3}>High</option>
+              <option value={2}>Normal</option>
+              <option value={1}>Low</option>
+            </select>
+          </label>
+        </div>
+        <div className="row">
+          <label>
+            Time needed (minutes)
+            <input type="number" min={5} max={1440} step={5} value={estimateMin} onChange={(e) => setEstimate(Number(e.target.value))} />
+          </label>
+          <label>
+            Due
+            <input type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} />
+          </label>
+        </div>
+        <label>
+          Notes <small>(default: who sent it, when, and the start of the email)</small>
+          <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </label>
+        <label className="inline">
+          <input type="checkbox" checked={waiting} onChange={(e) => setWaiting(e.target.checked)} />
+          I'm waiting on them (a follow-up, not something to schedule)
+        </label>
+        {!waiting && (
+          <label className="inline">
+            <input type="checkbox" checked={book} onChange={(e) => setBook(e.target.checked)} />
+            Book time for it now
+          </label>
+        )}
+        {error && <p className="form-error">{error}</p>}
+        <footer>
+          <span className="spacer" />
+          <button type="button" className="btn" onClick={props.onClose}>
+            Cancel
+          </button>
+          <button className="btn btn-primary" disabled={busy || !title.trim()}>
+            Make task
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
 export function TaskDialog(props: {
   task: Task;
   projects: Project[];
+  /** A task made from an email: show the thread. */
+  onOpenEmail?: (threadId: string) => void;
   /** Other open tasks, for "after". */
   tasks: Task[];
   onSave: (patch: Partial<Task>) => Promise<void>;
@@ -337,6 +447,18 @@ export function TaskDialog(props: {
           Notes
           <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </label>
+        {task.source === 'gmail' && task.externalRef && (
+          <div className="row-btns">
+            {props.onOpenEmail && (
+              <button type="button" className="btn" onClick={() => props.onOpenEmail!(task.externalRef!)}>
+                Open email
+              </button>
+            )}
+            <a className="btn" href={`https://mail.google.com/mail/#all/${task.externalRef}`} target="_blank" rel="noreferrer">
+              Open in Gmail
+            </a>
+          </div>
+        )}
         {error && <p className="form-error">{error}</p>}
         <footer>
           <button type="button" className="btn btn-danger" disabled={busy} onClick={() => run(props.onDelete)}>
@@ -979,15 +1101,38 @@ export function SettingsDialog(props: {
         )}
         {google.error && <p className="form-error">{google.error}</p>}
 
-        <h3>Gmail replies</h3>
+        <h3>Gmail</h3>
         {!gmail.configured ? (
           <p className="hint">Uses the same Google setup as Google Calendar (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).</p>
         ) : gmail.connected ? (
           <>
             <p className="hint">
-              Watching for emails from people you're waiting on.{' '}
+              Your inbox is in the Inbox section, and Planner watches for replies from people you're waiting on.{' '}
               {gmail.lastCheckAt ? `Last checked ${fmtWhen(gmail.lastCheckAt)}.` : 'Not checked yet.'}
             </p>
+            <fieldset className="capture-fields">
+              <legend>Turn email into tasks on its own</legend>
+              <label className="inline">
+                <input
+                  type="checkbox"
+                  checked={s.gmailCapture.starred}
+                  onChange={(e) => setS({ ...s, gmailCapture: { ...s.gmailCapture, starred: e.target.checked } })}
+                />
+                Starred emails
+              </label>
+              <label className="inline">
+                <input
+                  type="checkbox"
+                  checked={s.gmailCapture.label}
+                  onChange={(e) => setS({ ...s, gmailCapture: { ...s.gmailCapture, label: e.target.checked } })}
+                />
+                Emails with the label
+                <input className="label-name" value={s.gmailLabel} aria-label="Gmail label" onChange={(e) => setS({ ...s, gmailLabel: e.target.value })} />
+              </label>
+              <p className="hint">
+                Checked every two minutes. The email stays in your inbox; finishing the task takes the star and label off again.
+              </p>
+            </fieldset>
             <div className="row-btns">
               <button type="button" className="btn" disabled={busy} onClick={() => run(props.onCheckReplies)}>
                 Check now
@@ -1000,9 +1145,8 @@ export function SettingsDialog(props: {
         ) : (
           <>
             <p className="hint">
-              Read-only. When someone you're waiting on emails you back, their follow-up is marked “replied” on every device.
-              Only works for follow-ups with the person's email address. Separate from Google Calendar, so it doesn't change
-              where your calendar comes from.
+              See your inbox here, turn emails into tasks (or star them in Gmail), reply, and have follow-ups marked “replied”
+              when the person writes back. Separate from Google Calendar, so it doesn't change where your calendar comes from.
             </p>
             <a className="btn" href="/api/gmail/connect">
               Connect Gmail

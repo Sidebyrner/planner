@@ -5,7 +5,7 @@ import type { Request, Response } from 'express';
 import { DateTime } from 'luxon';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { PROJECT_COLORS, type CalEvent, type Project, type Task } from '../shared/types.js';
+import { PROJECT_COLORS, type CalEvent, type InboxThread, type Project, type Task } from '../shared/types.js';
 import type { Planner } from './planner.js';
 import { Inbox } from './inbox.js';
 import { ContactSchema, LinksSchema, RecurrenceSchema, SettingsPatch } from './api.js';
@@ -74,8 +74,9 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
         'booking (or auto_schedule to do both); make_room moves less urgent blocks when urgent work doesn\'t fit, and ' +
         'reschedule_missed rebooks work from missed blocks. Tasks can be pinned to a time (pinnedAt), wait for another ' +
         '(afterTaskId) or stay in one piece (noSplit). weekly_review and get_insights summarise the week. With Gmail ' +
-        'connected, list_inbox / read_email_thread / email_to_task work the inbox; reply_to_email sends real email, so ' +
-        'confirm the text with the user first.',
+        'connected, list_inbox / read_email_thread / email_to_task work the inbox (fill in title, dates and estimates from ' +
+        'the email), create_email_draft saves replies for the user to send, and starring a thread (flag_email, or in ' +
+        'Gmail) makes it a task automatically; reply_to_email sends real email, so confirm the text with the user first.',
     },
   );
 
@@ -762,11 +763,21 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
     {
       title: 'List inbox',
       description:
-        'The Gmail Primary inbox from the last 30 days, grouped by person, newest first: each with unread count and ' +
-        'their threads. People you are waiting on (a waiting task with their email) come first.',
+        'The Gmail inbox from the last 30 days (Promotions, Social, Updates and Forums left out), grouped by person, ' +
+        'newest first. Each thread says whether it is unread, flagged (starred or labelled for Planner, which makes it ' +
+        'a task automatically), whether it already has a task (taskId), and whether you wrote last. People you are ' +
+        'waiting on come first. filter: unread, flagged, untasked (no task yet), needs_reply (they wrote last).',
+      inputSchema: { filter: z.enum(['all', 'unread', 'flagged', 'untasked', 'needs_reply']).optional() },
       annotations: { readOnlyHint: true },
     },
-    tool(async () => ({ people: await inbox.people() })),
+    tool(async ({ filter }) => {
+      const keep = (t: InboxThread) =>
+        filter === 'unread' ? t.unread : filter === 'flagged' ? t.flagged : filter === 'untasked' ? !t.taskId : filter === 'needs_reply' ? !t.lastFromMe : true;
+      const people = (await inbox.people())
+        .map((p) => ({ ...p, threads: p.threads.filter(keep) }))
+        .filter((p) => p.threads.length);
+      return { people };
+    }),
   );
 
   server.registerTool(
@@ -810,10 +821,50 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
     'email_to_task',
     {
       title: 'Email to task',
-      description: 'Make a task from a Gmail thread (kind "task"), or a waiting-on follow-up for its sender (kind "followup"), linked to the thread.',
-      inputSchema: { threadId, kind: z.enum(['task', 'followup']) },
+      description:
+        'Make a task from a Gmail thread (kind "task"), or a waiting-on follow-up for its sender (kind "followup"), ' +
+        'linked to the thread (an Email link, the sender as contact, the source in the notes). Read the thread first ' +
+        'and fill in what it asks for: a clear action title (not just the subject), dueAt when the email names a ' +
+        'deadline, estimateMin, priority, project, and checklist steps. The email stays in the inbox.',
+      inputSchema: {
+        threadId,
+        kind: z.enum(['task', 'followup']).default('task'),
+        title: z.string().min(1).max(300).optional().describe('What to do, e.g. "Send Ryan the revised quote". Default: the subject.'),
+        notes: z.string().max(5000).optional().describe('Default: who sent it, when, and the start of the email.'),
+        dueAt: when.optional(),
+        estimateMin: z.number().int().min(5).max(24 * 60).optional(),
+        priority: priority.optional(),
+        project: projectRef.optional(),
+        checklist: z.array(z.string().min(1)).max(100).optional().describe('Steps, in order.'),
+        waitingOn: z.string().optional().describe('For a follow-up: who it is waiting on. Default: the sender.'),
+      },
     },
-    tool(({ threadId, kind }) => inbox.makeTask(threadId, kind)),
+    tool(({ threadId, kind, project, ...fields }) => inbox.makeTask(threadId, kind ?? 'task', { ...fields, ...(project ? { projectId: projectId(project) } : {}) })),
+  );
+
+  server.registerTool(
+    'create_email_draft',
+    {
+      title: 'Draft an email reply',
+      description:
+        'Save a reply in a Gmail thread as a draft, to the last person who wrote. Nothing is sent: the user reviews ' +
+        'and sends it from Gmail. Prefer this to reply_to_email unless the user has approved the exact text.',
+      inputSchema: { threadId, text: z.string().trim().min(1).max(20000) },
+    },
+    tool(({ threadId, text }) => inbox.draft(threadId, text)),
+  );
+
+  server.registerTool(
+    'flag_email',
+    {
+      title: 'Star or unstar an email',
+      description: 'Star a Gmail thread (Planner makes a starred thread a task within a couple of minutes), or take the star off.',
+      inputSchema: { threadId, flagged: z.boolean() },
+    },
+    tool(async ({ threadId, flagged }) => {
+      await inbox.flag(threadId, flagged);
+      return { threadId, flagged };
+    }),
   );
 
   // ---- Prompts: ready-made conversations in clients that list them.
@@ -870,8 +921,30 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
             text:
               'Go through my Planner inbox with me. Call list_inbox. Start with people I\'m waiting on who replied. ' +
               'For each person with unread mail, summarise it in a line and suggest one action: make a task ' +
-              '(email_to_task), a follow-up, a reply (draft it and show me before reply_to_email), or archive. ' +
+              '(email_to_task, filled in from the email), a follow-up, a reply (save it with create_email_draft), or archive. ' +
               'Do nothing that sends email without my clear yes.',
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
+    'emails_to_tasks',
+    { title: 'Emails to tasks', description: 'Turn the email that needs doing into Planner tasks, with dates and estimates.' },
+    () => ({
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text:
+              'Turn my email into Planner tasks. Call list_inbox with filter "untasked", then read_email_thread for ' +
+              'each thread that needs me to do something (skip newsletters, receipts and FYIs). For each, propose a task: ' +
+              'an action title, due date if the email gives one, an estimate, priority, a project from list_projects, ' +
+              'and steps if it has several parts; or a follow-up if I\'m waiting on them. Show me the list, then create ' +
+              'the ones I approve with email_to_task. For any that need a reply, offer a short draft and save it with ' +
+              'create_email_draft (never send). Finish by offering propose_schedule for the new tasks.',
           },
         },
       ],

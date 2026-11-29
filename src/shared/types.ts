@@ -194,6 +194,10 @@ export interface Settings {
   breaks: TimeWindow[];
   /** Most minutes of task blocks in one day. 0 = no limit. */
   dailyCapMin: number;
+  /** Gmail threads that become tasks on their own: starred ones, and ones with gmailLabel. */
+  gmailCapture: { starred: boolean; label: boolean };
+  /** The Gmail label that sends an email to Planner. Made in Gmail if it doesn't exist. */
+  gmailLabel: string;
   /**
    * Task blocks still unmarked this many hours after they end count as missed, and
    * their work is booked again automatically. 0 = off: they wait for you to review.
@@ -312,6 +316,12 @@ export interface InboxThread {
   lastAt: string;
   unread: boolean;
   messageCount: number;
+  /** Starred, or carrying the capture label: Planner makes it a task. */
+  flagged: boolean;
+  /** The open task made from this thread, if any. */
+  taskId: string | null;
+  /** You wrote the last message (so it isn't waiting on your reply). */
+  lastFromMe: boolean;
 }
 
 /** Everyone who emailed lately, with their threads, like a Messages list. */

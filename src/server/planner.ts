@@ -3,6 +3,7 @@ import { matchProject, parseCapture, parseCaptureLines } from './capture.js';
 import { randomUUID } from 'node:crypto';
 import { Conflict, NotFound, UserError } from './errors.js';
 import type { Gmail, GoogleCalendar } from './google.js';
+import { Inbox } from './inbox.js';
 import { suggestedEstimate, weekInsights } from './insights.js';
 import { nextDue, showFromFor } from './recurrence.js';
 import { batchTitle, busyMatcher, findFreeSlots, ignoreMatcher, proposeSchedule } from './scheduler.js';
@@ -127,7 +128,10 @@ export class Planner {
 
     const now = new Date().toISOString();
     const blocks = this.store.blocksForTask(id, { from: now });
-    if (task.status === 'done' && before.status !== 'done') this.repeat(task);
+    if (task.status === 'done' && before.status !== 'done') {
+      this.repeat(task);
+      await this.unflagEmail(task);
+    }
     if (RELEASES_TIME.has(task.status) && !RELEASES_TIME.has(before.status)) {
       // Finishing early, or handing it to someone else, gives the reserved time back.
       await this.releaseBlocks(id, blocks.filter((b) => b.startAt > now && b.id !== opts.keepBlockId));
@@ -135,6 +139,20 @@ export class Planner {
       for (const b of blocks.filter((b) => b.taskId === id)) await this.updateEvent(b.id, { title: task.title });
     }
     return task;
+  }
+
+  /**
+   * A task made from a starred or labelled email is done: take the star and label off, so the
+   * email is no longer flagged in Gmail. Best effort; the task is done either way.
+   */
+  private async unflagEmail(task: Task): Promise<void> {
+    if (task.source !== 'gmail' || !task.externalRef || !this.gmail?.canReply) return;
+    const label = this.gmail.knownLabelId;
+    try {
+      await this.gmail.modifyThread(task.externalRef, ['STARRED', ...(label ? [label] : [])]);
+    } catch (err) {
+      this.store.setValue('gmail_error', `Couldn't take the star off “${task.title}” in Gmail: ${(err as Error).message}`);
+    }
   }
 
   /**
@@ -253,6 +271,7 @@ export class Planner {
   async housekeeping(now = new Date()): Promise<void> {
     this.resurfaceWaiting(now);
     await this.syncIfStale().catch(() => {});
+    await this.captureEmailIfDue(now);
     await this.rebookUnmarked(now).catch((err) => console.error('Rebooking unmarked blocks failed:', err));
     await this.checkRepliesIfStale().catch(() => {});
   }
@@ -275,6 +294,23 @@ export class Planner {
       }
     }
     return done;
+  }
+
+  private lastCapture = 0;
+
+  /**
+   * Starred or labelled Gmail threads become tasks, checked every two minutes. A failure is kept
+   * as the Gmail error (shown in Settings and the Inbox), never thrown.
+   */
+  async captureEmailIfDue(now = new Date(), everyMs = 2 * 60_000): Promise<Task[]> {
+    if (!this.gmail?.canReply || now.getTime() - this.lastCapture < everyMs) return [];
+    this.lastCapture = now.getTime();
+    try {
+      return await new Inbox(this, this.gmail).captureFlagged();
+    } catch (err) {
+      this.store.setValue('gmail_error', (err as Error).message);
+      return [];
+    }
   }
 
   /** Waiting tasks whose follow-up time has come go back on the open list. */

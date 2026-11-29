@@ -50,6 +50,23 @@ struct SettingsView: View {
                 .disabled(model.state == nil)
             }
 
+            if model.gmailConnected, let settings = model.state?.settings {
+                Section {
+                    Toggle("Starred emails", isOn: Binding(
+                        get: { settings.gmailCapture.starred },
+                        set: { on in Task { await model.saveSettings(SettingsPatch(gmailCapture: GmailCapture(starred: on, label: settings.gmailCapture.label))) } }
+                    ))
+                    Toggle("Emails labelled “\(settings.gmailLabel)”", isOn: Binding(
+                        get: { settings.gmailCapture.label },
+                        set: { on in Task { await model.saveSettings(SettingsPatch(gmailCapture: GmailCapture(starred: settings.gmailCapture.starred, label: on))) } }
+                    ))
+                } header: {
+                    Text("Email to tasks")
+                } footer: {
+                    Text("Star an email (or give it the label) in Gmail on any device, and Planner makes it a task within a couple of minutes, linked back to the email. The email stays in your inbox; finishing the task takes the star and label off.")
+                }
+            }
+
             Section {
                 NavigationLink {
                     CalendarSettingsView()

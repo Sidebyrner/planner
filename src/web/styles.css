@@ -1661,3 +1661,40 @@ label.inline input {
     overflow-x: auto;
   }
 }
+
+/* ---- email to task */
+
+.thread-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.thread-head h3 {
+  flex: 1;
+  margin: 0 0 8px;
+}
+
+.star-btn {
+  font-size: 20px;
+  color: var(--muted);
+}
+
+.star-btn.is-on,
+.star {
+  color: var(--marigold-deep);
+}
+
+.task-chip {
+  display: inline-flex;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--marigold-soft);
+}
+
+.capture-fields .label-name {
+  width: 10ch;
+  margin-left: 6px;
+}
