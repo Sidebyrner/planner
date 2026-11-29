@@ -55,6 +55,10 @@ How a typed line is read:
 
 Working hours, working days, the longest single block and how far ahead to plan are in Settings.
 
+Tick a task block on the calendar when it's done: the block is marked done and its task finished. Right-click it (long-press on iPhone) for **Done for now** (the time counts, the task stays open) or **Missed**, which proposes new time to book. Blocks you never mark wait on Today under "Did these happen?"; set **Rebook blocks I don't mark** in Settings to have Planner treat them as missed after a number of hours and book new time itself.
+
+The iPhone and Mac apps keep working without a connection: ticking tasks and blocks, editing and deleting tasks, and quick add are kept on the device and sent, in order, when the server is reachable again.
+
 ## Connect an agent (MCP)
 
 The endpoint is `<your address>/mcp`, Streamable HTTP, authenticated with `Authorization: Bearer <MCP_TOKEN>`.
@@ -81,9 +85,10 @@ The native apps (in progress, see `docs/apple-and-proxmox-plan.md`) sign in with
 
 - `events`: every event on the device's calendars in the window, except the "Planner" calendar the app writes task blocks into. Each has `externalId` (one per occurrence for recurring events), `title`, `startAt`, `endAt`, and optional `notes` and `allDay`. This replaces the previous mirror for the window, so the scheduler plans around real busy time. Mirrored events are read-only in Planner.
 - `blockChanges`: events Planner wrote to Apple Calendar (task blocks and events created in Planner) that the user moved (`{ id, startAt, endAt }`) or deleted (`{ id, deleted: true }`) since the last sync.
+- `device`: `{ id, name }` of the sending device. Only one device is the calendar bridge: another device gets `409` with `code: "other_bridge"` until the bridge has been quiet for two days, or it sends `takeOver: true` (the app's **Use This Device**).
 - Response: `{ upserted, removed, blocks, rejected }`, where `blocks` are all events created in Planner in the window (task blocks and plain events) as the server now has them; the app makes its "Planner" calendar match.
 
-When the apps are the calendar bridge, leave Google sync disconnected so events don't appear twice.
+Google Calendar and a device bridge are never used together, so events don't appear twice: while Google is connected the endpoint answers `409` with `code: "google_connected"`, and connecting Google drops the device's mirrored events.
 
 ## Connect Google Calendar
 
@@ -92,7 +97,7 @@ When the apps are the calendar bridge, leave Google sync disconnected so events 
 3. Create an **OAuth client ID** of type *Web application*. Add the redirect URI `<PUBLIC_URL>/api/google/callback`, for example `http://localhost:8787/api/google/callback`.
 4. Put the client ID and secret in `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, restart, then open Settings and choose **Connect Google Calendar**.
 
-Planner syncs your primary calendar, from two weeks back to sixty days ahead. It pulls when you open the app (at most every five minutes) and when you press **Sync now**; changes made in Planner are written to Google immediately. If Google is unreachable, your change is kept locally and a banner tells you.
+Planner syncs your primary calendar, from two weeks back to sixty days ahead. The server pulls every five minutes in the background and when you press **Sync now**; changes made in Planner are written to Google immediately. If Google is unreachable, your change is kept locally and a banner tells you.
 
 While the consent screen is in "Testing" mode, Google expires the connection after seven days. Publish the app (no review is needed for personal use with your own account) to keep it connected.
 

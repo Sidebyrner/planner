@@ -180,6 +180,11 @@ export interface Settings {
   ignoreMatch: string[];
   /** Series keys (see seriesKey) of repeating events the scheduler ignores. */
   ignoredSeries: string[];
+  /**
+   * Task blocks still unmarked this many hours after they end count as missed, and
+   * their work is booked again automatically. 0 = off: they wait for you to review.
+   */
+  rebookAfterHours: number;
 }
 
 export interface ProposedBlock {

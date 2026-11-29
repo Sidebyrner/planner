@@ -361,11 +361,14 @@ public struct Settings: Codable, Hashable, Sendable {
     /// Minutes kept free around long fixed events. 0 = off.
     public var bufferMin: Int = 0
     public var bufferMinEventMin: Int = 120
+    /// Unmarked task blocks count as missed this many hours after they end, and are
+    /// booked again. 0 = off.
+    public var rebookAfterHours: Int = 0
 }
 
 extension Settings {
     private enum CodingKeys: String, CodingKey {
-        case timezone, timezoneConfirmed, workStart, workEnd, workDays, maxBlockMin, horizonDays, bufferMin, bufferMinEventMin
+        case timezone, timezoneConfirmed, workStart, workEnd, workDays, maxBlockMin, horizonDays, bufferMin, bufferMinEventMin, rebookAfterHours
     }
 
     public init(from decoder: Decoder) throws {
@@ -379,6 +382,7 @@ extension Settings {
         horizonDays = try c.decode(Int.self, forKey: .horizonDays)
         bufferMin = try c.decodeIfPresent(Int.self, forKey: .bufferMin) ?? 0
         bufferMinEventMin = try c.decodeIfPresent(Int.self, forKey: .bufferMinEventMin) ?? 120
+        rebookAfterHours = try c.decodeIfPresent(Int.self, forKey: .rebookAfterHours) ?? 0
     }
 }
 
@@ -554,7 +558,7 @@ public struct TaskDraft: Encodable, Hashable, Sendable {
 }
 
 /// Only the fields that are set are sent. A double optional set to `.some(nil)` clears that field.
-public struct TaskPatch: Encodable, Hashable, Sendable {
+public struct TaskPatch: Codable, Hashable, Sendable {
     public var title: String?
     public var notes: String?
     public var status: TaskStatus?
@@ -608,6 +612,28 @@ public struct TaskPatch: Encodable, Hashable, Sendable {
         try c.encodeIfPresent(links, forKey: .links)
         try Self.encode(contact, .contact, &c)
         try Self.encode(recurrence, .recurrence, &c)
+    }
+
+    /// Read back from the outbox on disk. A key present as null clears that field.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func clearable<T: Decodable>(_ key: CodingKeys) throws -> T?? {
+            guard c.contains(key) else { return nil }
+            return try c.decodeNil(forKey: key) ? .some(nil) : .some(try c.decode(T.self, forKey: key))
+        }
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        notes = try c.decodeIfPresent(String.self, forKey: .notes)
+        status = try c.decodeIfPresent(TaskStatus.self, forKey: .status)
+        priority = try c.decodeIfPresent(Int.self, forKey: .priority)
+        estimateMin = try c.decodeIfPresent(Int.self, forKey: .estimateMin)
+        checklist = try c.decodeIfPresent([ChecklistItem].self, forKey: .checklist)
+        links = try c.decodeIfPresent([TaskLink].self, forKey: .links)
+        dueAt = try clearable(.dueAt)
+        projectId = try clearable(.projectId)
+        waitingOn = try clearable(.waitingOn)
+        followUpAt = try clearable(.followUpAt)
+        contact = try clearable(.contact)
+        recurrence = try clearable(.recurrence)
     }
 
     private static func encode<T: Encodable>(_ value: T??, _ key: CodingKeys, _ c: inout KeyedEncodingContainer<CodingKeys>) throws {
@@ -709,10 +735,11 @@ public struct SettingsPatch: Encodable, Hashable, Sendable {
     public var horizonDays: Int?
     public var bufferMin: Int?
     public var bufferMinEventMin: Int?
+    public var rebookAfterHours: Int?
 
     public init(
         timezone: String? = nil, timezoneConfirmed: Bool? = nil, workStart: String? = nil, workEnd: String? = nil, workDays: [Int]? = nil,
-        maxBlockMin: Int? = nil, horizonDays: Int? = nil, bufferMin: Int? = nil, bufferMinEventMin: Int? = nil
+        maxBlockMin: Int? = nil, horizonDays: Int? = nil, bufferMin: Int? = nil, bufferMinEventMin: Int? = nil, rebookAfterHours: Int? = nil
     ) {
         self.timezone = timezone
         self.timezoneConfirmed = timezoneConfirmed
@@ -723,6 +750,7 @@ public struct SettingsPatch: Encodable, Hashable, Sendable {
         self.horizonDays = horizonDays
         self.bufferMin = bufferMin
         self.bufferMinEventMin = bufferMinEventMin
+        self.rebookAfterHours = rebookAfterHours
     }
 }
 
@@ -783,7 +811,21 @@ public enum BlockChange: Encodable, Hashable, Sendable {
     }
 }
 
+/// Which device is syncing, so the server can keep to one calendar bridge.
+public struct DeviceIdentity: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
 public struct DeviceSyncRequest: Encodable, Hashable, Sendable {
+    public var device: DeviceIdentity?
+    /// Replace whichever device was the bridge.
+    public var takeOver: Bool?
     public var from: Date
     public var to: Date
     public var events: [MirroredEvent]

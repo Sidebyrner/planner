@@ -380,6 +380,22 @@ private struct SchedulingForm: View {
                 Text("Keeps time free before and after long things like a shift, so tasks aren't booked right up against them.")
             }
 
+            Section {
+                Toggle("Rebook blocks I don't mark", isOn: Binding(
+                    get: { draft.rebookAfterHours > 0 },
+                    set: { draft.rebookAfterHours = $0 ? 12 : 0 }
+                ))
+                if draft.rebookAfterHours > 0 {
+                    Stepper("After \(draft.rebookAfterHours) hours", value: $draft.rebookAfterHours, in: 1...72)
+                }
+            } header: {
+                Text("Missed blocks")
+            } footer: {
+                Text(draft.rebookAfterHours > 0
+                    ? "A task block nobody marks done within \(draft.rebookAfterHours) hours of ending counts as missed, and Planner books new time for the work."
+                    : "Blocks you don't mark wait on Today under \u{201C}Did these happen?\u{201D}")
+            }
+
             Section("Time zone") {
                 LabeledContent("Planning in", value: draft.timezone)
                 if draft.timezone != TimeZone.current.identifier {
@@ -406,7 +422,8 @@ private struct SchedulingForm: View {
                             maxBlockMin: draft.maxBlockMin,
                             horizonDays: draft.horizonDays,
                             bufferMin: draft.bufferMin,
-                            bufferMinEventMin: draft.bufferMinEventMin
+                            bufferMinEventMin: draft.bufferMinEventMin,
+                            rebookAfterHours: draft.rebookAfterHours
                         ))
                         saving = false
                     }

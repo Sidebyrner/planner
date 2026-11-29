@@ -1,4 +1,5 @@
 import { DateTime } from 'luxon';
+import { UserError } from './errors.js';
 import type { InboxConversation, InboxMessage, InboxPerson, InboxThread, Task } from '../shared/types.js';
 import { decodeEntities, type Gmail } from './google.js';
 import type { Planner } from './planner.js';
@@ -6,7 +7,7 @@ import type { Planner } from './planner.js';
 const PRIMARY = 'in:inbox category:primary newer_than:30d';
 const CACHE_MS = 60_000;
 
-export class GmailNotConnected extends Error {
+export class GmailNotConnected extends UserError {
   constructor() {
     super('Gmail is not connected. Connect it from the Inbox in the app or from Settings.');
   }
@@ -176,14 +177,14 @@ export class Inbox {
 
   async reply(id: string, text: string): Promise<InboxConversation> {
     const gmail = this.client();
-    if (!gmail.canReply) throw new Error('Reconnect Gmail to send replies.');
+    if (!gmail.canReply) throw new UserError('Reconnect Gmail to send replies.');
     const me = await gmail.myEmail();
     const t = await gmail.getThread(id, 'metadata');
     const messages: any[] = t.messages ?? [];
-    if (!messages.length) throw new Error('That email thread is empty.');
+    if (!messages.length) throw new UserError('That email thread is empty.');
     const last = messages[messages.length - 1];
     const to = this.otherParty(messages, me);
-    if (!to) throw new Error('No one to reply to in that thread.');
+    if (!to) throw new UserError('No one to reply to in that thread.');
     const subject = header(messages[0], 'Subject');
     const messageId = header(last, 'Message-ID');
     const references = [header(last, 'References'), messageId].filter(Boolean).join(' ');
@@ -218,7 +219,7 @@ export class Inbox {
 
   async archive(id: string): Promise<void> {
     const gmail = this.client();
-    if (!gmail.canReply) throw new Error('Reconnect Gmail to archive from here.');
+    if (!gmail.canReply) throw new UserError('Reconnect Gmail to archive from here.');
     await gmail.modifyThread(id, ['INBOX']);
     this.clearCache();
   }

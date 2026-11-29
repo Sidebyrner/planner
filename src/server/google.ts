@@ -1,4 +1,5 @@
 import { DateTime } from 'luxon';
+import { UserError } from './errors.js';
 import type { CalEvent, GmailStatus, GoogleStatus } from '../shared/types.js';
 import type { Store } from './store.js';
 
@@ -69,7 +70,7 @@ class GoogleAccount {
       grant_type: 'authorization_code',
       redirect_uri: this.config.redirectUri,
     });
-    if (!data.refresh_token) throw new Error('Google did not return a refresh token. Remove Planner under your Google account permissions and connect again.');
+    if (!data.refresh_token) throw new UserError('Google did not return a refresh token. Remove Planner under your Google account permissions and connect again.');
     this.saveTokens(data, data.refresh_token, data.scope);
     this.store.setValue(this.errorKey, null);
   }
@@ -94,7 +95,7 @@ class GoogleAccount {
       }),
     });
     const data: any = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`Google sign-in failed: ${data.error_description || data.error || res.status}`);
+    if (!res.ok) throw new UserError(`Google sign-in failed: ${data.error_description || data.error || res.status}`);
     return data;
   }
 
@@ -111,7 +112,7 @@ class GoogleAccount {
 
   protected async accessToken(): Promise<string> {
     let tokens = this.store.getValue<Tokens>(this.tokenKey);
-    if (!tokens) throw new Error('Google is not connected.');
+    if (!tokens) throw new UserError('Google is not connected.');
     if (tokens.expiresAt - 60_000 < Date.now()) {
       const data = await this.tokenRequest({ grant_type: 'refresh_token', refresh_token: tokens.refreshToken });
       tokens = this.saveTokens(data, tokens.refreshToken, tokens.scope);
@@ -294,7 +295,7 @@ export class Gmail extends GoogleAccount {
       body: body ? JSON.stringify(body) : undefined,
     });
     const data: any = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`Gmail: ${data?.error?.message || res.status}`);
+    if (!res.ok) throw new UserError(`Gmail: ${data?.error?.message || res.status}`);
     return data;
   }
 

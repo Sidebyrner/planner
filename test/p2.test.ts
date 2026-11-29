@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/server/app.js';
 import { syncDevice } from '../src/server/device.js';
 
@@ -110,6 +110,32 @@ describe('mark_block', () => {
   });
 });
 
+describe('rebooking unmarked blocks', () => {
+  it('does nothing until rebookAfterHours is set', async () => {
+    const planner = makePlanner();
+    await pastBlock(planner, 60, 60);
+    expect(await planner.rebookUnmarked()).toEqual({ missed: [], booked: [] });
+  });
+
+  it('marks blocks unmarked for that long as missed and books new time for them', async () => {
+    const planner = makePlanner();
+    planner.setSettings({ timezoneConfirmed: true, rebookAfterHours: 2 });
+    const { task, block } = await pastBlock(planner, 60, 60); // ended 2 hours ago
+    const recent = planner.createTask({ title: 'Recent', estimateMin: 30 });
+    await planner.apply([{ taskId: recent.id, startAt: hoursAgo(1.5), endAt: hoursAgo(1) }]); // not yet 2 hours
+
+    const r = await planner.rebookUnmarked();
+    expect(r.missed.map((b) => b.id)).toEqual([block.id]);
+    expect(r.booked).toHaveLength(1);
+    expect(r.booked[0]).toMatchObject({ taskId: task.id });
+    expect(Date.parse(r.booked[0].startAt)).toBeGreaterThan(Date.now() - 60_000);
+    expect(planner.blocksToReview().map((b) => b.title)).toEqual(['Recent']);
+
+    // Already handled: a second pass changes nothing.
+    expect(await planner.rebookUnmarked()).toEqual({ missed: [], booked: [] });
+  });
+});
+
 describe('calendar sources', () => {
   it('reports the device calendar as the source once a device has synced', async () => {
     const planner = makePlanner();
@@ -119,5 +145,54 @@ describe('calendar sources', () => {
     expect(s.sourceOfTruth).toBe('device');
     expect(s.device.minutesAgo).toBe(0);
     expect(s.google.connected).toBe(false);
+  });
+});
+
+describe('one calendar bridge', () => {
+  const window = () => ({ from: hoursAgo(24), to: hoursAgo(-24) });
+  const mac = { id: 'mac-1', name: "Connor's Mac" };
+  const phone = { id: 'phone-1', name: 'iPhone' };
+
+  it('refuses a second device while the first keeps syncing, until it takes over', async () => {
+    const planner = makePlanner();
+    await syncDevice(planner, { ...window(), device: mac, events: [] });
+    await expect(syncDevice(planner, { ...window(), device: phone, events: [] })).rejects.toMatchObject({
+      status: 409,
+      code: 'other_bridge',
+      details: { bridge: { name: "Connor's Mac" } },
+    });
+    // The same device keeps going, and an app too old to say which device it is isn't checked.
+    await syncDevice(planner, { ...window(), device: mac, events: [] });
+    await syncDevice(planner, { ...window(), events: [] });
+
+    await syncDevice(planner, { ...window(), device: phone, takeOver: true, events: [] });
+    expect(planner.calendarSources().device.name).toBe('iPhone');
+    await expect(syncDevice(planner, { ...window(), device: mac, events: [] })).rejects.toMatchObject({ code: 'other_bridge' });
+  });
+
+  it('lets another device take over once the bridge has gone quiet', async () => {
+    const planner = makePlanner();
+    await syncDevice(planner, { ...window(), device: mac, events: [] });
+    planner.store.setValue('device_bridge', { ...mac, at: hoursAgo(72) });
+    await syncDevice(planner, { ...window(), device: phone, events: [] });
+    expect(planner.calendarSources().device.name).toBe('iPhone');
+  });
+
+  it('refuses device calendars while Google Calendar is connected, and Google replaces the mirror', async () => {
+    const planner = makePlanner();
+    await syncDevice(planner, {
+      ...window(),
+      device: mac,
+      events: [{ externalId: 'x1', title: 'Dentist', startAt: hoursAgo(-2), endAt: hoursAgo(-3) }],
+    });
+    expect(planner.listEvents({}).filter((e) => e.source === 'device')).toHaveLength(1);
+
+    const status = planner.google.status();
+    vi.spyOn(planner.google, 'status').mockReturnValue({ ...status, connected: true });
+    await expect(syncDevice(planner, { ...window(), device: mac, events: [] })).rejects.toMatchObject({ code: 'google_connected' });
+
+    expect(planner.dropDeviceMirror()).toBe(1);
+    expect(planner.listEvents({}).filter((e) => e.source === 'device')).toEqual([]);
+    expect(planner.calendarSources().device).toMatchObject({ lastSyncAt: null, name: null });
   });
 });

@@ -1,5 +1,6 @@
 import { seriesKey, type CalEvent, type Captured, type FreeSlot, type Project, type ScheduleProposal, type Settings, type Task } from '../shared/types.js';
 import { matchProject, parseCapture } from './capture.js';
+import { Conflict, NotFound, UserError } from './errors.js';
 import type { Gmail, GoogleCalendar } from './google.js';
 import { nextDue, showFromFor } from './recurrence.js';
 import { batchTitle, busyMatcher, findFreeSlots, ignoreMatcher, proposeSchedule } from './scheduler.js';
@@ -29,10 +30,10 @@ export interface BlockDetail {
 /** Statuses that hold no reserved time: finishing or handing off gives future blocks back. */
 const RELEASES_TIME = new Set<Task['status']>(['done', 'waiting']);
 
-export class NotFound extends Error {}
-export class ReadOnly extends Error {}
+export { NotFound } from './errors.js';
+export class ReadOnly extends Conflict {}
 /** Asked to plan time before anyone has told Planner which timezone the user is in. */
-export class TimezoneUnset extends Error {}
+export class TimezoneUnset extends Conflict {}
 
 /**
  * Everything the app can do, in one place. The web API and the MCP server
@@ -238,6 +239,38 @@ export class Planner {
     await this.checkReplies();
   }
 
+  /**
+   * The background upkeep the server runs every minute, so reading state never has to:
+   * follow-ups that came due go back on the list, the calendar is pulled when it is more
+   * than five minutes old, and replies are checked every ten. Failures are kept in the
+   * Google and Gmail status (and shown in the apps), never thrown.
+   */
+  async housekeeping(now = new Date()): Promise<void> {
+    this.resurfaceWaiting(now);
+    await this.syncIfStale().catch(() => {});
+    await this.rebookUnmarked(now).catch((err) => console.error('Rebooking unmarked blocks failed:', err));
+    await this.checkRepliesIfStale().catch(() => {});
+  }
+
+  /**
+   * With rebookAfterHours set: task blocks from the past week still unmarked that long
+   * after they ended count as missed, and their work gets new time straight away.
+   */
+  async rebookUnmarked(now = new Date()): Promise<{ missed: CalEvent[]; booked: CalEvent[] }> {
+    const settings = this.store.getSettings();
+    const done = { missed: [] as CalEvent[], booked: [] as CalEvent[] };
+    if (!settings.rebookAfterHours || !settings.timezoneConfirmed) return done;
+    const cutoff = now.getTime() - settings.rebookAfterHours * 3600_000;
+    for (const block of this.blocksToReview(now).filter((b) => Date.parse(b.endAt) <= cutoff)) {
+      const { block: marked, replan } = await this.markBlock(block.id, 'missed');
+      done.missed.push(marked);
+      if (replan?.blocks.length) {
+        done.booked.push(...(await this.apply(replan.blocks.map(({ taskId, taskIds, startAt, endAt }) => ({ taskId, taskIds, startAt, endAt })))));
+      }
+    }
+    return done;
+  }
+
   /** Waiting tasks whose follow-up time has come go back on the open list. */
   resurfaceWaiting(now = new Date()): Task[] {
     const due = this.store.listTasks({ status: 'waiting' }).filter((t) => t.followUpAt && Date.parse(t.followUpAt) <= now.getTime());
@@ -308,9 +341,9 @@ export class Planner {
     const block = this.store.getEvent(id);
     if (!block) throw new NotFound(`No event with id ${id}`);
     const ids = block.taskIds.length ? block.taskIds : block.taskId ? [block.taskId] : [];
-    if (!ids.length) throw new Error('Only task blocks can be marked done or missed.');
-    if (outcome === 'clear' && !block.outcome) throw new Error('That block is not marked yet.');
-    if (outcome !== 'clear' && block.outcome === outcome) throw new Error(`That block is already marked ${outcome}.`);
+    if (!ids.length) throw new UserError('Only task blocks can be marked done or missed.');
+    if (outcome === 'clear' && !block.outcome) throw new UserError('That block is not marked yet.');
+    if (outcome !== 'clear' && block.outcome === outcome) throw new UserError(`That block is already marked ${outcome}.`);
     const minutes = Math.round((Date.parse(block.endAt) - Date.parse(block.startAt)) / 60000);
     this.store.updateEvent(id, { outcome: outcome === 'clear' ? null : outcome });
     const keep = { keepBlockId: id };
@@ -356,16 +389,30 @@ export class Planner {
   /** Where Planner's picture of the calendar comes from, and how fresh it is. */
   calendarSources(): {
     sourceOfTruth: 'google' | 'device' | 'none';
-    device: { lastSyncAt: string | null; minutesAgo: number | null };
+    device: { lastSyncAt: string | null; minutesAgo: number | null; name: string | null };
     google: ReturnType<GoogleCalendar['status']>;
   } {
     const device = this.store.getValue<{ at: string }>('device_last_sync');
+    const bridge = this.store.getValue<{ name: string }>('device_bridge');
     const google = this.google.status();
     return {
       sourceOfTruth: google.connected ? 'google' : device ? 'device' : 'none',
-      device: { lastSyncAt: device?.at ?? null, minutesAgo: device ? Math.round((Date.now() - Date.parse(device.at)) / 60000) : null },
+      device: {
+        lastSyncAt: device?.at ?? null,
+        minutesAgo: device ? Math.round((Date.now() - Date.parse(device.at)) / 60000) : null,
+        name: bridge?.name ?? null,
+      },
       google,
     };
+  }
+
+  /** Forget the device's calendar mirror and bridge, when Google becomes the calendar source. */
+  dropDeviceMirror(): number {
+    const ids = this.store.listEvents({}).filter((e) => e.source === 'device').map((e) => e.id);
+    this.store.transaction(() => ids.forEach((id) => this.store.deleteEvent(id)));
+    this.store.setValue('device_bridge', null);
+    this.store.setValue('device_last_sync', null);
+    return ids.length;
   }
 
   /**
@@ -376,7 +423,7 @@ export class Planner {
   ignoreEvent(id: string, opts: { scope: 'event' | 'series'; ignore: boolean }): { event: CalEvent; ignoredSeries: string[] } {
     const event = this.store.getEvent(id);
     if (!event) throw new NotFound(`No event with id ${id}`);
-    if (event.taskId || event.taskIds.length) throw new Error('That is a Planner task block; delete it or move it instead.');
+    if (event.taskId || event.taskIds.length) throw new UserError('That is a Planner task block; delete it or move it instead.');
     let settings = this.store.getSettings();
     if (opts.scope === 'event') {
       this.store.updateEvent(id, { ignored: opts.ignore });

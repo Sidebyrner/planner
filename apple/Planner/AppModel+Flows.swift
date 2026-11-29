@@ -11,18 +11,7 @@ extension AppModel {
     /// shown as dashed blocks on the calendar (and on Today when it fits today).
     @discardableResult
     func mark(_ block: CalEvent, _ outcome: BlockOutcome?, finish: Bool = false) async -> BlockMarkResult? {
-        let completes = outcome == .done && (finish || block.isBatch)
-        let saved = showBeforeSync { state in
-            if let i = state.events.firstIndex(where: { $0.id == block.id }) { state.events[i].outcome = outcome }
-            guard completes else { return }
-            for id in block.allTaskIds {
-                if let j = state.tasks.firstIndex(where: { $0.id == id }) { state.tasks[j].status = .done }
-            }
-        }
-        var result: BlockMarkResult?
-        if !(await perform({ result = try await $0.markBlock(id: block.id, outcome, finish: finish) })) {
-            restore(saved)
-        }
+        let result = await send(.markBlock(id: block.id, outcome: outcome, finish: finish)).marked
         if let replan = result?.replan, !replan.blocks.isEmpty { offer(replan) }
         return result
     }

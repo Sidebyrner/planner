@@ -21,6 +21,10 @@ public struct PlannerCache: Sendable {
     public func loadLedger() -> BlockLedger { load("ledger.json") ?? BlockLedger() }
     public func saveLedger(_ ledger: BlockLedger) throws { try save(ledger, "ledger.json") }
 
+    /// Changes made offline, oldest first, waiting to be sent.
+    public func loadOutbox() -> [PendingChange] { load("outbox.json") ?? [] }
+    public func saveOutbox(_ outbox: [PendingChange]) throws { try save(outbox, "outbox.json") }
+
     private func load<T: Decodable>(_ name: String) -> T? {
         guard let data = try? Data(contentsOf: directory.appending(path: name)) else { return nil }
         return try? PlannerJSON.decoder().decode(T.self, from: data)
