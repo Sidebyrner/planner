@@ -147,6 +147,7 @@ final class Router {
         case settings
         case nudge(taskId: String, channel: Nudge.Channel? = nil)
         case routines
+        case task(String)
 
         var id: String {
             switch self {
@@ -160,6 +161,7 @@ final class Router {
             case .settings: "settings"
             case let .nudge(id, channel): "nudge-\(id)-\(channel?.rawValue ?? "")"
             case .routines: "routines"
+            case .task(let id): "open-\(id)"
             }
         }
     }
@@ -196,6 +198,23 @@ final class Router {
         }
     }
 
+    /// A `planner://` link from a widget, notification or the web app (connect is handled by
+    /// the window, which asks first).
+    func follow(_ link: PlannerLink) {
+        switch link {
+        case .today: go(.today)
+        case .calendar: go(.calendar)
+        case .tasks: go(.tasks)
+        case .inbox: go(.inbox)
+        case .projects: go(.projects)
+        case .task(let id): open(.task(id))
+        case .add: open(.newTask)
+        case .event: open(.newEvent())
+        case .voice: open(.voice)
+        case .connect: break
+        }
+    }
+
     func open(_ sheet: Sheet) {
         // Swap sheets cleanly when one opens another (the + tray opening voice).
         if self.sheet != nil {
@@ -213,6 +232,7 @@ final class Router {
 /// Presents whatever the router asks for. Attach once, near the root.
 struct RouterSheets: ViewModifier {
     @Environment(Router.self) private var router
+    @Environment(AppModel.self) private var model
 
     func body(content: Content) -> some View {
         @Bindable var router = router
@@ -241,6 +261,12 @@ struct RouterSheets: ViewModifier {
                 #if os(macOS)
                 .frame(minWidth: 520, minHeight: 640)
                 #endif
+            case .task(let id):
+                if let task = model.task(id: id) {
+                    TaskDetailView(task: task)
+                } else {
+                    ContentUnavailableView("Task not found", systemImage: "questionmark.circle", description: Text("It may have been finished or deleted."))
+                }
             case .settings:
                 NavigationStack {
                     SettingsView()

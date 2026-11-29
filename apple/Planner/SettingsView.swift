@@ -193,7 +193,10 @@ struct ConnectView: View {
                     .buttonBorderShape(.capsule)
                 }
             } footer: {
-                Text("The token is DEVICE_TOKEN in the server's planner.env. It's stored in your Keychain.")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Make a token in the web app under Settings › Access, or use DEVICE_TOKEN from the server's planner.env. Scanning the code shown there connects in one step.")
+                    if !model.token.isEmpty { TokenSavedNote(token: model.token) }
+                }
             }
 
             Section {
@@ -252,6 +255,10 @@ struct ServerSettingsView: View {
                     }
                     .labelStyle(.iconOnly)
                     .buttonBorderShape(.capsule)
+                }
+                if !model.token.isEmpty {
+                    TokenSavedNote(token: model.token)
+                        .font(.footnote)
                 }
                 Button {
                     testing = true
@@ -465,5 +472,34 @@ struct TimeOptions: View {
     var body: some View {
         let options = Self.times.contains(current) ? Self.times : (Self.times + [current]).sorted()
         ForEach(options, id: \.self) { Text(Format.clock($0)).tag($0) }
+    }
+}
+
+/// Where the token is saved, so a token that only one place holds (the widget and Siri can't
+/// see it, or a rebuild may lose it) shows up straight away.
+struct TokenSavedNote: View {
+    var token: String
+    @State private var status: (shared: Bool, appGroup: Bool)?
+
+    var body: some View {
+        Group {
+            if let status {
+                if status.shared && status.appGroup {
+                    Label("Saved · shared with the widget and Siri", systemImage: "checkmark.seal.fill")
+                        .foregroundStyle(.green)
+                } else if status.shared || status.appGroup {
+                    Label("Saved · shared with the widget and Siri (one copy)", systemImage: "checkmark.seal")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Label("Saved on this device only. The widget and Siri can't see it, so check the app's signing.", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+        .task(id: token) {
+            // After the token's own write has gone through.
+            try? await Task.sleep(for: .milliseconds(300))
+            status = SharedCredentials.tokenStatus()
+        }
     }
 }

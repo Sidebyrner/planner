@@ -21,6 +21,9 @@ final class InboxStore {
             people = try await api.inbox()
             loadedAt = Date()
             error = nil
+            // For the Inbox widget.
+            SharedStore.inboxSummary = InboxSummary(people: people)
+            SharedStore.reloadWidgets()
         } catch {
             self.error = error.localizedDescription
         }

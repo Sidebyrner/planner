@@ -97,6 +97,23 @@ struct StartBlockNowIntent: AppIntent {
     }
 }
 
+/// The tick on a task row in the Tasks and Today widgets.
+struct TickTaskIntent: AppIntent {
+    static var title: LocalizedStringResource = "Complete Task"
+    static var description = IntentDescription("Ticks a task off.")
+    static var isDiscoverable = false
+
+    @Parameter(title: "Task") var taskID: String
+
+    init() {}
+    init(taskID: String) { self.taskID = taskID }
+
+    func perform() async throws -> some IntentResult {
+        try await PlannerActions.completeTask(id: taskID)
+        return .result()
+    }
+}
+
 /// For Siri, Shortcuts and Control Center: the block you're in now.
 struct CompleteCurrentBlockIntent: AppIntent {
     static var title: LocalizedStringResource = "Done with Current Block"
@@ -119,6 +136,24 @@ struct OpenQuickAddIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         SharedStore.pendingSheet = "quickAdd"
+        return .result()
+    }
+}
+
+/// Quick add widget buttons: open Planner on the add sheet, voice capture or a new event.
+struct OpenPlannerSheetIntent: AppIntent {
+    static var title: LocalizedStringResource = "Open Planner"
+    static var isDiscoverable = false
+    static var openAppWhenRun = true
+
+    /// "quickAdd", "voice", "event" or "inbox".
+    @Parameter(title: "Sheet") var sheet: String
+
+    init() {}
+    init(_ sheet: String) { self.sheet = sheet }
+
+    func perform() async throws -> some IntentResult {
+        SharedStore.pendingSheet = sheet
         return .result()
     }
 }

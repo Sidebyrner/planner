@@ -53,6 +53,8 @@ struct PlannerApp: App {
 struct PlannerWindow: View {
     @Environment(AppModel.self) private var model
     @State private var router = Router()
+    /// A connect link waiting for "Connect to …?".
+    @State private var pendingConnect: (server: String, token: String)?
     @Environment(\.scenePhase) private var scenePhase
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
@@ -77,9 +79,14 @@ struct PlannerWindow: View {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 guard phase == .active else { return }
                 model.refreshFocus()
-                if SharedStore.pendingSheet == "quickAdd" {
+                if let sheet = SharedStore.pendingSheet {
                     SharedStore.pendingSheet = nil
-                    router.open(.newTask)
+                    switch sheet {
+                    case "voice": router.open(.voice)
+                    case "event": router.open(.newEvent())
+                    case "inbox": router.go(.inbox)
+                    default: router.open(.newTask)
+                    }
                 }
             }
             .onAppear {
@@ -100,6 +107,33 @@ struct PlannerWindow: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in
                 model.calendarChanged()
+            }
+            .onOpenURL { url in
+                guard let link = PlannerLink(url) else { return }
+                if case let .connect(server, token) = link {
+                    pendingConnect = (server, token)
+                } else {
+                    router.follow(link)
+                }
+            }
+            .alert(
+                "Connect to \(pendingConnect.flatMap { URL(string: $0.server)?.host() } ?? "this server")?",
+                isPresented: Binding(get: { pendingConnect != nil }, set: { if !$0 { pendingConnect = nil } })
+            ) {
+                Button("Connect") {
+                    guard let pending = pendingConnect else { return }
+                    model.serverURL = pending.server
+                    model.token = pending.token
+                    pendingConnect = nil
+                    Task {
+                        if let problem = await model.connect() { model.actionError = problem }
+                    }
+                }
+                Button("Cancel", role: .cancel) { pendingConnect = nil }
+            } message: {
+                Text(model.token.isEmpty
+                     ? "Planner will save this device's token and sync with the server."
+                     : "This replaces the server address and token saved on this device.")
             }
     }
 }

@@ -11,6 +11,11 @@
 	<true/>
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
+	<!-- The Keychain group shared with the widget (token and server address). -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.sidebyrner.planner.shared</string>
+	</array>
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>$(PLANNER_APP_GROUP)</string>

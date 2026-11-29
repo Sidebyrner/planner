@@ -120,7 +120,9 @@ final class AppModel {
         self.calendarStore = calendarStore ?? EventKitCalendarStore()
         // In the App Group, so the widget and share extension see the same state and outbox.
         self.cache = cache ?? SharedStore.cache()
-        self.serverURL = offline ? "" : UserDefaults.standard.string(forKey: Keys.server) ?? ""
+        // The address from this app's defaults, else from the shared copy (a reinstall or a build
+        // with another bundle container keeps the Keychain and App Group but not the defaults).
+        self.serverURL = offline ? "" : UserDefaults.standard.string(forKey: Keys.server) ?? SharedCredentials.serverURL ?? ""
         var storedToken = offline ? "" : SharedCredentials.token ?? ""
         // Keep the shared copy of the address current for Siri and the widget.
         if !offline, let saved = UserDefaults.standard.string(forKey: Keys.server), SharedCredentials.serverURL != saved {
@@ -597,34 +599,12 @@ final class AppModel {
 
     // MARK: Today: gaps, quick add, swipe actions
 
-    struct Gap: Identifiable, Hashable {
-        let start: Date
-        let end: Date
-        var minutes: Int { Int(end.timeIntervalSince(start) / 60) }
-        var id: Date { start }
-    }
+    typealias Gap = DayMath.Gap
 
     /// Free stretches of at least `minMinutes` between now and the end of today's waking hours
     /// (07:00 to the later of 22:00 and your working-hours end). All-day events don't count.
     func todayGaps(minMinutes: Int = 30, now: Date = Date()) -> [Gap] {
-        let calendar = Calendar.current
-        let dayStart = calendar.startOfDay(for: now)
-        let workEndHour = state?.settings.workEnd.split(separator: ":").first.flatMap { Int($0) } ?? 17
-        let windowStart = max(now, calendar.date(bySettingHour: 7, minute: 0, second: 0, of: dayStart) ?? now)
-        let windowEnd = calendar.date(bySettingHour: min(max(22, workEndHour), 23), minute: 59, second: 0, of: dayStart) ?? now
-        guard windowEnd > windowStart else { return [] }
-
-        // Round the first gap up to the next 5 minutes so "now" isn't 4:47.
-        let snap = 5 * 60.0
-        var cursor = Date(timeIntervalSinceReferenceDate: (windowStart.timeIntervalSinceReferenceDate / snap).rounded(.up) * snap)
-        var gaps: [Gap] = []
-        let busy = (state?.events ?? []).filter { !$0.allDay && !$0.ignored && $0.endAt > cursor && $0.startAt < windowEnd }.sorted { $0.startAt < $1.startAt }
-        for event in busy {
-            if event.startAt > cursor { gaps.append(Gap(start: cursor, end: min(event.startAt, windowEnd))) }
-            cursor = max(cursor, event.endAt)
-        }
-        if cursor < windowEnd { gaps.append(Gap(start: cursor, end: windowEnd)) }
-        return gaps.filter { $0.minutes >= minMinutes }
+        DayMath.freeGaps(events: state?.events ?? [], settings: state?.settings, minMinutes: minMinutes, now: now)
     }
 
     /// Minutes of a task not yet covered by a future block (a Quick block covers its tasks entirely).

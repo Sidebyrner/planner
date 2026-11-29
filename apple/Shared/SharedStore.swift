@@ -17,7 +17,7 @@ enum SharedStore {
         return value?.isEmpty == false && value?.hasPrefix("$(") == false ? value : nil
     }
 
-    private static var groupDirectory: URL? {
+    static var groupDirectory: URL? {
         guard let appGroup, let base = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) else { return nil }
         return base.appending(path: "Planner", directoryHint: .isDirectory)
     }
@@ -41,6 +41,35 @@ enum SharedStore {
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         for name in names where name.hasSuffix(".json") {
             try? fm.copyItem(at: old.appending(path: name), to: dir.appending(path: name))
+        }
+    }
+
+    // MARK: Credentials
+
+    private static var credentialsFile: URL? { groupDirectory?.appending(path: "credentials.json") }
+
+    /// The App Group copy of a credential (see SharedCredentials). Nil without the App Group.
+    static func credential(_ account: String) -> String? {
+        guard let file = credentialsFile, let data = try? Data(contentsOf: file),
+              let all = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
+        return all[account]
+    }
+
+    @discardableResult
+    static func setCredential(_ value: String?, _ account: String) -> Bool {
+        guard let file = credentialsFile else { return false }
+        var all = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))) ?? [:]
+        all[account] = value
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            #if os(iOS)
+            try JSONEncoder().encode(all).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try JSONEncoder().encode(all).write(to: file, options: .atomic)
+            #endif
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -128,6 +157,11 @@ enum PlannerActions {
     /// Adds a task, or keeps it for later when the server can't be reached.
     static func createTask(_ draft: TaskDraft) async throws {
         try await send(.createTask(draft: draft))
+    }
+
+    /// Ticks a task off (from a widget), or keeps it for later when the server can't be reached.
+    static func completeTask(id: String) async throws {
+        try await send(.updateTask(id: id, patch: TaskPatch(status: .done)))
     }
 
     @discardableResult
