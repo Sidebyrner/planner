@@ -178,25 +178,33 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
       title: 'List tasks',
       description:
         'List tasks. Defaults to open tasks; pass status "waiting", "done" or "all" for others, and project to filter. ' +
-        'externalRef finds the task made from a given email thread or doc. Repeating tasks still in their lead time are ' +
-        'left out unless includeUpcoming.',
+        'externalRef finds the task made from a given email thread or doc; source "gmail" lists tasks made from email ' +
+        '(externalRef is then the Gmail thread id for read_email_thread). Repeating tasks still in their lead time are ' +
+        'left out unless includeUpcoming. limit/offset page through long lists (the starred-email backlog).',
       inputSchema: {
         status: z.enum(['todo', 'waiting', 'done', 'all']).optional(),
         project: projectRef.optional(),
         externalRef: z.string().optional(),
+        source: z.enum(['gmail', 'claude', 'manual']).optional(),
         includeUpcoming: z.boolean().optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+        offset: z.number().int().min(0).optional(),
       },
       annotations: { readOnlyHint: true },
     },
-    tool(({ status, project, externalRef, includeUpcoming }) =>
-      planner
+    tool(({ status, project, externalRef, source, includeUpcoming, limit, offset }) => {
+      const all = planner
         .listTasks({
           ...(status === 'all' ? {} : { status: status ?? 'todo' }),
           ...(project ? { projectId: planner.resolveProject(project).id } : {}),
           ...(externalRef ? { externalRef } : {}),
         })
-        .filter(includeUpcoming || externalRef ? () => true : shown(Date.now())),
-    ),
+        .filter((t) => !source || t.source === source)
+        .filter(includeUpcoming || externalRef ? () => true : shown(Date.now()));
+      if (limit === undefined && offset === undefined) return all;
+      const from = offset ?? 0;
+      return { total: all.length, offset: from, tasks: all.slice(from, from + (limit ?? 50)) };
+    }),
   );
 
   server.registerTool(
@@ -855,6 +863,19 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
   );
 
   server.registerTool(
+    'keep_email',
+    {
+      title: 'Keep an email',
+      description:
+        'For a starred email that is worth keeping but is not a task: takes the star off, files it under the keep ' +
+        'label (Settings gmailKeepLabel, "Kept" by default) so it stays easy to find, and removes its task. The email ' +
+        'stays in the inbox. Marking an email task done also unstars and files it.',
+      inputSchema: { threadId },
+    },
+    tool(({ threadId }) => inbox.keep(threadId)),
+  );
+
+  server.registerTool(
     'flag_email',
     {
       title: 'Star or unstar an email',
@@ -923,6 +944,36 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
               'For each person with unread mail, summarise it in a line and suggest one action: make a task ' +
               '(email_to_task, filled in from the email), a follow-up, a reply (save it with create_email_draft), or archive. ' +
               'Do nothing that sends email without my clear yes.',
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
+    'triage_starred',
+    {
+      title: 'Triage starred email',
+      description: 'Work through the starred-email backlog in batches: real task, done, follow-up, or keep.',
+      argsSchema: { batch: z.string().optional().describe('How many to go through this time (default 15).') },
+    },
+    ({ batch }) => ({
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text:
+              `Help me triage my starred email in Planner, ${batch || 15} at a time. Call list_tasks with project ` +
+              '"#starred-email", limit ' + (batch || 15) + ' (these are my old starred emails, parked off the calendar). For each, ' +
+              'read_email_thread with its externalRef and sort it into one of four: (1) TASK: something I still need to ' +
+              'do, then update_task with a clear action title, estimate, due date if any, and a real project (moving it ' +
+              'out of Starred email so it can be scheduled); (2) DONE: already handled, then update_task status "done" ' +
+              '(that unstars it and files it under Kept); (3) WAITING: someone else owes me, then update_task status ' +
+              '"waiting" with waitingOn; (4) KEEP: worth keeping for reference but nothing to do, then keep_email (unstars ' +
+              'it, files it under Kept, removes the task). Show me the batch as a short table with your suggestion and ' +
+              'one-line reason, apply only what I approve, then tell me how many are left and offer the next batch. ' +
+              'Never send email or archive anything.',
           },
         },
       ],

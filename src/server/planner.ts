@@ -142,17 +142,36 @@ export class Planner {
   }
 
   /**
-   * A task made from a starred or labelled email is done: take the star and label off, so the
-   * email is no longer flagged in Gmail. Best effort; the task is done either way.
+   * A task made from an email is done or dropped: take the star and capture label off, and file
+   * the email under the keep label (it was worth starring, so it stays easy to find). Best
+   * effort; the task is done or gone either way.
    */
   private async unflagEmail(task: Task): Promise<void> {
     if (task.source !== 'gmail' || !task.externalRef || !this.gmail?.canReply) return;
-    const label = this.gmail.knownLabelId;
     try {
-      await this.gmail.modifyThread(task.externalRef, ['STARRED', ...(label ? [label] : [])]);
+      await this.unflagThread(task.externalRef);
     } catch (err) {
       this.store.setValue('gmail_error', `Couldn't take the star off “${task.title}” in Gmail: ${(err as Error).message}`);
     }
+  }
+
+  /** Star and capture label off a thread; with `keep` (the default), filed under the keep label. */
+  async unflagThread(threadId: string, opts: { keep?: boolean } = {}): Promise<void> {
+    if (!this.gmail?.canReply) return;
+    const { gmailLabel, gmailKeepLabel } = this.store.getSettings();
+    const capture = this.gmail.knownLabel(gmailLabel);
+    const keep = opts.keep !== false && gmailKeepLabel.trim() ? await this.gmail.labelId(gmailKeepLabel.trim()) : null;
+    await this.gmail.modifyThread(threadId, ['STARRED', ...(capture ? [capture] : [])], keep ? [keep] : []);
+  }
+
+  /**
+   * Where the starred emails brought in at first wait to be triaged: a project that keeps to
+   * its own hours and has none, so Plan never books them (see isHoldingArea in the scheduler).
+   */
+  starredBacklog(): Project {
+    const existing = this.store.getProjectByTag('starred-email');
+    if (existing) return existing;
+    return this.store.createProject({ name: 'Starred email', tag: 'starred-email', emoji: '⭐', windows: [], windowStrict: true });
   }
 
   /**
@@ -207,7 +226,10 @@ export class Planner {
       if (rest.length === 0) await this.deleteEvent(b.id);
       else this.store.updateEvent(b.id, { taskIds: rest, title: batchTitle(rest.length) });
     }
+    const task = this.store.getTask(id);
     if (!this.store.deleteTask(id)) throw new NotFound(`No task with id ${id}`);
+    // Dropping a task made from an email: unstar it and file it under the keep label.
+    if (task) await this.unflagEmail(task);
   }
 
   /**
@@ -304,14 +326,20 @@ export class Planner {
    */
   async captureEmailIfDue(now = new Date(), everyMs = 2 * 60_000): Promise<Task[]> {
     if (!this.gmail?.canReply || now.getTime() - this.lastCapture < everyMs) return [];
+    // One at a time: the first run brings in every starred email and can take a while.
+    if (this.capturing) return this.capturing;
     this.lastCapture = now.getTime();
-    try {
-      return await new Inbox(this, this.gmail).captureFlagged();
-    } catch (err) {
-      this.store.setValue('gmail_error', (err as Error).message);
-      return [];
-    }
+    this.capturing = new Inbox(this, this.gmail)
+      .captureFlagged()
+      .catch((err) => {
+        this.store.setValue('gmail_error', (err as Error).message);
+        return [] as Task[];
+      })
+      .finally(() => (this.capturing = null));
+    return this.capturing;
   }
+
+  private capturing: Promise<Task[]> | null = null;
 
   /** Waiting tasks whose follow-up time has come go back on the open list. */
   resurfaceWaiting(now = new Date()): Task[] {

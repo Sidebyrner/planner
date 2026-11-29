@@ -246,8 +246,15 @@ struct TaskDetailView: View {
                         } label: {
                             Label("Open Email", systemImage: "envelope")
                         }
+                        if task.status != .done {
+                            Button {
+                                Task { if await model.keep(threadId: threadId) { dismiss() } }
+                            } label: {
+                                Label("Keep Email, No Task", systemImage: "tray.and.arrow.down")
+                            }
+                        }
                     } footer: {
-                        Text("Made from an email. Finishing the task takes its star or Planner label off in Gmail.")
+                        Text("Made from an email. Finishing the task, or keeping the email without a task, takes the star off and files it under “\(model.state?.settings.gmailKeepLabel ?? "Kept")” in Gmail.")
                     }
                 }
 

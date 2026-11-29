@@ -387,6 +387,8 @@ public struct Settings: Codable, Hashable, Sendable {
     /// Gmail threads that become tasks on their own: starred, and with `gmailLabel`.
     public var gmailCapture: GmailCapture = GmailCapture()
     public var gmailLabel: String = "Planner"
+    /// Where an email goes when its task is done or dropped. Empty = nowhere.
+    public var gmailKeepLabel: String = "Kept"
 }
 
 public struct GmailCapture: Codable, Hashable, Sendable {
@@ -401,7 +403,7 @@ public struct GmailCapture: Codable, Hashable, Sendable {
 
 extension Settings {
     private enum CodingKeys: String, CodingKey {
-        case timezone, timezoneConfirmed, workStart, workEnd, workDays, maxBlockMin, horizonDays, bufferMin, bufferMinEventMin, rebookAfterHours, dailyCapMin, breaks, gmailCapture, gmailLabel
+        case timezone, timezoneConfirmed, workStart, workEnd, workDays, maxBlockMin, horizonDays, bufferMin, bufferMinEventMin, rebookAfterHours, dailyCapMin, breaks, gmailCapture, gmailLabel, gmailKeepLabel
     }
 
     public init(from decoder: Decoder) throws {
@@ -420,6 +422,7 @@ extension Settings {
         breaks = (try? c.decodeIfPresent([TimeWindow].self, forKey: .breaks)) ?? []
         gmailCapture = (try? c.decodeIfPresent(GmailCapture.self, forKey: .gmailCapture)) ?? GmailCapture()
         gmailLabel = try c.decodeIfPresent(String.self, forKey: .gmailLabel) ?? "Planner"
+        gmailKeepLabel = try c.decodeIfPresent(String.self, forKey: .gmailKeepLabel) ?? "Kept"
     }
 }
 

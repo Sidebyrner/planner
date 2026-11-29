@@ -340,23 +340,69 @@ export class Gmail extends GoogleAccount {
 
   /**
    * The id of the label called `name`, made if it doesn't exist yet (so it's there to pick in
-   * Gmail). Remembered until the name changes.
+   * Gmail). Remembered by name.
    */
   async labelId(name: string): Promise<string> {
-    const saved = this.store.getValue<{ name: string; id: string }>('gmail_label');
-    if (saved && saved.name === name) return saved.id;
+    const known = this.store.getValue<Record<string, string>>('gmail_labels') ?? {};
+    if (known[name]) return known[name];
     const list = await this.get('/labels');
     let label = (list.labels ?? []).find((l: any) => String(l.name).toLowerCase() === name.toLowerCase());
     if (!label) {
       label = await this.request('POST', '/labels', { name, labelListVisibility: 'labelShow', messageListVisibility: 'show' });
     }
-    this.store.setValue('gmail_label', { name, id: String(label.id) });
+    this.store.setValue('gmail_labels', { ...known, [name]: String(label.id) });
     return String(label.id);
   }
 
-  /** The capture label's id if it has been looked up already (no network). */
-  get knownLabelId(): string | null {
-    return this.store.getValue<{ name: string; id: string }>('gmail_label')?.id ?? null;
+  /** A label's id if it has been looked up already (no network). */
+  knownLabel(name: string): string | null {
+    return this.store.getValue<Record<string, string>>('gmail_labels')?.[name] ?? null;
+  }
+
+  /** Where Gmail's change history is now: changes are read from here on. */
+  async historyId(): Promise<string> {
+    return String((await this.get('/profile')).historyId);
+  }
+
+  /**
+   * Threads that had any of `labelIds` added since `startHistoryId`, and the history id to carry
+   * on from. Null when that point is too old for Gmail to remember (about a week).
+   */
+  async labelsAddedSince(startHistoryId: string, labelIds: string[]): Promise<{ threadIds: string[]; historyId: string } | null> {
+    const threads = new Set<string>();
+    let pageToken = '';
+    let latest = startHistoryId;
+    for (let page = 0; page < 20; page++) {
+      const params = new URLSearchParams({ startHistoryId, historyTypes: 'labelAdded', maxResults: '500' });
+      if (pageToken) params.set('pageToken', pageToken);
+      const res = await this.fetchFn(`${GMAIL_API}/history?${params}`, { headers: { authorization: `Bearer ${await this.accessToken()}` } });
+      if (res.status === 404) return null;
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) throw new UserError(`Gmail: ${data?.error?.message || res.status}`);
+      for (const h of data.history ?? []) {
+        for (const added of h.labelsAdded ?? []) {
+          if ((added.labelIds ?? []).some((l: string) => labelIds.includes(l))) threads.add(String(added.message.threadId));
+        }
+      }
+      latest = String(data.historyId ?? latest);
+      pageToken = data.nextPageToken ?? '';
+      if (!pageToken) break;
+    }
+    return { threadIds: [...threads], historyId: latest };
+  }
+
+  /** Every thread matching `q`, following pages (up to `cap`). */
+  async allThreadIds(q: string, cap = 1000): Promise<string[]> {
+    const ids: string[] = [];
+    let pageToken = '';
+    do {
+      const params = new URLSearchParams({ q, maxResults: '500' });
+      if (pageToken) params.set('pageToken', pageToken);
+      const list = await this.get(`/threads?${params}`);
+      ids.push(...(list.threads ?? []).map((t: any) => String(t.id)));
+      pageToken = list.nextPageToken ?? '';
+    } while (pageToken && ids.length < cap);
+    return ids.slice(0, cap);
   }
 
   /** The newest email from `email` received after `since`, if any. */

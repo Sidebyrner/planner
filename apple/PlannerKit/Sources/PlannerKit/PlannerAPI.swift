@@ -237,6 +237,11 @@ public struct PlannerAPI: Sendable {
         return try await call("POST", "api/inbox/threads/\(threadId)/task", body: Body(kind: kind, fields: fields))
     }
 
+    /// Worth keeping, not a task: unstar, file under the keep label, remove its task.
+    public func keep(threadId: String) async throws {
+        _ = try await call("POST", "api/inbox/threads/\(threadId)/keep", as: OK.self)
+    }
+
     /// Stars (or unstars) a thread in Gmail. A starred thread becomes a task.
     public func flag(threadId: String, flagged: Bool) async throws {
         struct Body: Encodable { var flagged: Bool }

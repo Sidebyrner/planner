@@ -148,6 +148,7 @@ export const SettingsPatch = z
     dailyCapMin: z.number().int().min(0).max(24 * 60),
     gmailCapture: z.object({ starred: z.boolean(), label: z.boolean() }),
     gmailLabel: z.string().trim().min(1).max(60),
+    gmailKeepLabel: z.string().trim().max(60),
   })
   .partial();
 
@@ -428,6 +429,8 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
     await inbox.flag(threadId(req), z.object({ flagged: z.boolean() }).parse(req.body).flagged);
     return { ok: true };
   }));
+  // Worth keeping, not worth a task: unstar, file under the keep label, remove its task.
+  r.post('/inbox/threads/:id/keep', h((req) => inbox.keep(threadId(req))));
   r.post('/inbox/threads/:id/draft', h((req) => inbox.draft(threadId(req), z.object({ text: z.string().trim().min(1).max(20000) }).parse(req.body).text)));
   // Look for starred and labelled email now, instead of at the next two-minute check.
   r.post('/inbox/capture', h(async () => ({ tasks: await planner.captureEmailIfDue(new Date(), 0) })));

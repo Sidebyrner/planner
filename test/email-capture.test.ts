@@ -12,13 +12,27 @@ function fakeGmail() {
   const labels: { id: string; name: string }[] = [];
   const drafts: any[] = [];
   let failModify = false;
+  /** Gmail's change log: each label added to a thread gets the next history id. */
+  let historyId = 100;
+  let oldestKept = 0;
+  const history: { id: number; threadId: string; labelIds: string[] }[] = [];
+  const logAdd = (threadId: string, labelIds: string[]) => history.push({ id: ++historyId, threadId, labelIds });
   const fetchFn = (async (input: any, init: any = {}) => {
     const url = new URL(String(input));
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     if (url.hostname === 'oauth2.googleapis.com') return json({ access_token: 'at', expires_in: 3600 });
     const path = url.pathname.replace('/gmail/v1/users/me', '');
     const method = init.method ?? 'GET';
-    if (path === '/profile') return json({ emailAddress: 'me@example.com' });
+    if (path === '/profile') return json({ emailAddress: 'me@example.com', historyId: String(historyId) });
+    if (path === '/history') {
+      const start = Number(url.searchParams.get('startHistoryId'));
+      if (start < oldestKept) return json({ error: { message: 'Not Found' } }, 404);
+      const since = history.filter((h) => h.id > start);
+      return json({
+        historyId: String(historyId),
+        history: since.map((h) => ({ id: String(h.id), labelsAdded: [{ message: { id: `${h.threadId}-m`, threadId: h.threadId }, labelIds: h.labelIds }] })),
+      });
+    }
     if (path === '/labels' && method === 'GET') return json({ labels });
     if (path === '/labels' && method === 'POST') {
       const label = { id: `Label_${labels.length + 1}`, name: JSON.parse(init.body).name };
@@ -46,6 +60,7 @@ function fakeGmail() {
       const body = JSON.parse(init.body);
       for (const l of body.removeLabelIds ?? []) t.labels.delete(l);
       for (const l of body.addLabelIds ?? []) t.labels.add(l);
+      if (body.addLabelIds?.length) logAdd(t.id, body.addLabelIds);
       return json({});
     }
     const get = /^\/threads\/([^/]+)$/.exec(path);
@@ -67,7 +82,18 @@ function fakeGmail() {
   }) as typeof fetch;
   const add = (id: string, opts: { from: string; subject: string; text?: string; labels?: string[] }) =>
     threads.set(id, { id, from: opts.from, subject: opts.subject, text: opts.text ?? 'Hello', at: Date.now() - 3600_000, labels: new Set(['INBOX', ...(opts.labels ?? [])]) });
-  return { threads, labels, drafts, fetchFn, add, failModify: (v: boolean) => (failModify = v) };
+  /** Star (or label) a thread the way a person does in Gmail: it shows in the history. */
+  const flag = (id: string, label = 'STARRED') => {
+    threads.get(id)!.labels.add(label);
+    logAdd(id, [label]);
+  };
+  const unflag = (id: string, label = 'STARRED') => threads.get(id)!.labels.delete(label);
+  const labelNamed = (name: string) => labels.find((l) => l.name === name)?.id;
+  return {
+    threads, labels, drafts, fetchFn, add, flag, unflag, labelNamed,
+    failModify: (v: boolean) => (failModify = v),
+    forgetHistory: () => (oldestKept = historyId + 1),
+  };
 }
 
 let server: Server | undefined;
@@ -90,61 +116,113 @@ function start() {
   return { ...made, gmail, inbox: new Inbox(planner, planner.gmail) };
 }
 
-/** Started, with the first check done (it only notes what was flagged already). */
-async function started() {
-  const s = start();
-  await s.planner.captureEmailIfDue(new Date(), 0);
-  return s;
-}
 
 describe('capturing starred and labelled email', () => {
-  it('makes one task per starred thread, linked back to the email', async () => {
-    const { planner, gmail } = await started();
+  it('brings in everything already starred, of any age, parked off the calendar', async () => {
+    const { planner, gmail } = start();
+    gmail.add('old', { from: 'Old <old@x.com>', subject: 'From 2019', labels: ['STARRED'] });
     gmail.add('t1', { from: 'Ryan Lee <ryan@farms.com>', subject: 'Re: Quote for the walk-in', text: 'Can you confirm by Friday?', labels: ['STARRED'] });
     gmail.add('t2', { from: 'Ana <ana@studio.io>', subject: 'Logo files' });
 
     const made = await planner.captureEmailIfDue(new Date(), 0);
-    expect(made).toHaveLength(1);
-    expect(made[0]).toMatchObject({
+    expect(made.map((t) => t.externalRef).sort()).toEqual(['old', 't1']);
+    const backlog = planner.listProjects({}).find((p) => p.tag === 'starred-email')!;
+    expect(backlog).toMatchObject({ name: 'Starred email', windowStrict: true, windows: [] });
+    expect(made.every((t) => t.projectId === backlog.id)).toBe(true);
+    const t1 = made.find((t) => t.externalRef === 't1')!;
+    expect(t1).toMatchObject({
       title: 'Quote for the walk-in',
       source: 'gmail',
-      externalRef: 't1',
       contact: { name: 'Ryan Lee', email: 'ryan@farms.com' },
       links: [{ label: 'Email', url: 'https://mail.google.com/mail/#all/t1' }],
     });
-    expect(made[0].notes).toContain('From Ryan Lee <ryan@farms.com>');
-    expect(made[0].notes).toContain('Can you confirm by Friday?');
-
-    // Checking again makes nothing new, and the email stays in the inbox.
-    expect(await planner.captureEmailIfDue(new Date(), 0)).toEqual([]);
+    expect(t1.notes).toContain('Can you confirm by Friday?');
+    // Parked: Plan doesn't book them, or list them as not fitting.
+    const plan = planner.propose();
+    expect(plan.blocks).toEqual([]);
+    expect(plan.unscheduled).toEqual([]);
+    // The email stays in the inbox, and nothing is brought in twice.
     expect(gmail.threads.get('t1')!.labels.has('INBOX')).toBe(true);
+    expect(await planner.captureEmailIfDue(new Date(), 0)).toEqual([]);
   });
 
-  it('makes the Planner label in Gmail and captures threads that carry it', async () => {
+  it('after that, makes a normal task for each email starred, however old', async () => {
+    const { planner, gmail } = start();
+    gmail.add('ancient', { from: 'Sam <sam@x.com>', subject: 'Old thread' });
+    await planner.captureEmailIfDue(new Date(), 0); // the first run: nothing starred yet
+    gmail.flag('ancient');
+    const made = await planner.captureEmailIfDue(new Date(), 0);
+    expect(made).toHaveLength(1);
+    expect(made[0]).toMatchObject({ externalRef: 'ancient', projectId: null });
+  });
+
+  it('skips a thread starred and unstarred again between looks', async () => {
+    const { planner, gmail } = start();
+    gmail.add('t1', { from: 'Sam <sam@x.com>', subject: 'Hi' });
+    await planner.captureEmailIfDue(new Date(), 0);
+    gmail.flag('t1');
+    gmail.unflag('t1');
+    expect(await planner.captureEmailIfDue(new Date(), 0)).toEqual([]);
+  });
+
+  it('catches up on the last week when Gmail no longer has the history', async () => {
+    const { planner, gmail } = start();
+    gmail.add('t1', { from: 'Sam <sam@x.com>', subject: 'Hi' });
+    await planner.captureEmailIfDue(new Date(), 0);
+    gmail.flag('t1');
+    gmail.forgetHistory();
+    expect((await planner.captureEmailIfDue(new Date(), 0)).map((t) => t.externalRef)).toEqual(['t1']);
+  });
+
+  it('makes the Planner label in Gmail and captures threads given it', async () => {
     const { planner, gmail } = start();
     gmail.add('t3', { from: 'Sam <sam@x.com>', subject: 'Invoice' });
-    await planner.captureEmailIfDue(new Date(), 0); // creates the label
+    await planner.captureEmailIfDue(new Date(), 0);
     expect(gmail.labels.map((l) => l.name)).toEqual(['Planner']);
-    gmail.threads.get('t3')!.labels.add(gmail.labels[0].id);
-    const made = await planner.captureEmailIfDue(new Date(), 0);
-    expect(made.map((t) => t.externalRef)).toEqual(['t3']);
+    gmail.flag('t3', gmail.labelNamed('Planner')!);
+    expect((await planner.captureEmailIfDue(new Date(), 0)).map((t) => t.externalRef)).toEqual(['t3']);
   });
 
-  it('takes the star and label off when the task is done, so a new star makes a new task', async () => {
-    const { planner, gmail } = await started();
-    gmail.add('t1', { from: 'Ryan <ryan@farms.com>', subject: 'Quote', labels: ['STARRED'] });
+  it('unstars and files the email under Kept when the task is done, so a new star makes a new task', async () => {
+    const { planner, gmail } = start();
+    gmail.add('t1', { from: 'Ryan <ryan@farms.com>', subject: 'Quote' });
+    await planner.captureEmailIfDue(new Date(), 0);
+    gmail.flag('t1');
     const [task] = await planner.captureEmailIfDue(new Date(), 0);
     await planner.updateTask(task.id, { status: 'done' });
-    expect(gmail.threads.get('t1')!.labels.has('STARRED')).toBe(false);
+    const labels = gmail.threads.get('t1')!.labels;
+    expect(labels.has('STARRED')).toBe(false);
+    expect(labels.has(gmail.labelNamed('Kept')!)).toBe(true);
+    expect(labels.has('INBOX')).toBe(true);
 
-    gmail.threads.get('t1')!.labels.add('STARRED');
+    gmail.flag('t1');
     const again = await planner.captureEmailIfDue(new Date(), 0);
     expect(again).toHaveLength(1);
     expect(again[0].id).not.toBe(task.id);
   });
 
+  it('keeps an email without a task: unstarred, filed under Kept, task removed', async () => {
+    const { planner, gmail, inbox } = start();
+    gmail.add('t1', { from: 'Ryan <ryan@farms.com>', subject: 'Receipt', labels: ['STARRED'] });
+    const [task] = await planner.captureEmailIfDue(new Date(), 0);
+    expect(await inbox.keep('t1')).toEqual({ threadId: 't1', removedTasks: 1 });
+    expect(planner.store.getTask(task.id)).toBeNull();
+    const labels = gmail.threads.get('t1')!.labels;
+    expect(labels.has('STARRED')).toBe(false);
+    expect(labels.has(gmail.labelNamed('Kept')!)).toBe(true);
+  });
+
+  it('deleting a task made from an email also unstars it and files it', async () => {
+    const { planner, gmail } = start();
+    gmail.add('t1', { from: 'Ryan <ryan@farms.com>', subject: 'Receipt', labels: ['STARRED'] });
+    const [task] = await planner.captureEmailIfDue(new Date(), 0);
+    await planner.deleteTask(task.id);
+    expect(gmail.threads.get('t1')!.labels.has('STARRED')).toBe(false);
+    expect(gmail.threads.get('t1')!.labels.has(gmail.labelNamed('Kept')!)).toBe(true);
+  });
+
   it('still finishes the task when Gmail fails, and says why', async () => {
-    const { planner, gmail } = await started();
+    const { planner, gmail } = start();
     gmail.add('t1', { from: 'Ryan <ryan@farms.com>', subject: 'Quote', labels: ['STARRED'] });
     const [task] = await planner.captureEmailIfDue(new Date(), 0);
     gmail.failModify(true);
@@ -161,25 +239,15 @@ describe('capturing starred and labelled email', () => {
 
   it('checks at most every two minutes on its own', async () => {
     const { planner, gmail } = start();
-    await planner.captureEmailIfDue(new Date(Date.now() - 10 * 60_000)); // the first check, a while ago
-    gmail.add('t1', { from: 'Ryan <ryan@farms.com>', subject: 'Quote', labels: ['STARRED'] });
+    gmail.add('t1', { from: 'Ryan <ryan@farms.com>', subject: 'Quote' });
+    gmail.add('t2', { from: 'Ana <ana@studio.io>', subject: 'Files' });
     const now = Date.now();
+    await planner.captureEmailIfDue(new Date(now - 10 * 60_000)); // the first run, a while ago
+    gmail.flag('t1');
     expect(await planner.captureEmailIfDue(new Date(now))).toHaveLength(1);
-    gmail.add('t2', { from: 'Ana <ana@studio.io>', subject: 'Files', labels: ['STARRED'] });
+    gmail.flag('t2');
     expect(await planner.captureEmailIfDue(new Date(now + 60_000))).toEqual([]);
     expect(await planner.captureEmailIfDue(new Date(now + 121_000))).toHaveLength(1);
-  });
-
-  it('leaves what was starred before the first check alone, until it is starred again', async () => {
-    const { planner, gmail } = start();
-    gmail.add('old', { from: 'Old <old@x.com>', subject: 'From last year', labels: ['STARRED'] });
-    expect(await planner.captureEmailIfDue(new Date(), 0)).toEqual([]);
-    gmail.add('new', { from: 'New <new@x.com>', subject: 'Fresh', labels: ['STARRED'] });
-    expect((await planner.captureEmailIfDue(new Date(), 0)).map((t) => t.externalRef)).toEqual(['new']);
-    gmail.threads.get('old')!.labels.delete('STARRED');
-    await planner.captureEmailIfDue(new Date(), 0);
-    gmail.threads.get('old')!.labels.add('STARRED');
-    expect((await planner.captureEmailIfDue(new Date(), 0)).map((t) => t.externalRef)).toEqual(['old']);
   });
 });
 
@@ -211,6 +279,7 @@ describe('making a task from an email', () => {
     expect(gmail.threads.get('t1')!.labels.has('STARRED')).toBe(true);
     await inbox.flag('t1', false);
     expect(gmail.threads.get('t1')!.labels.has('STARRED')).toBe(false);
+    expect(gmail.labels.map((l) => l.name)).not.toContain('Kept'); // just unstarred, not filed
 
     const d = await inbox.draft('t1', 'Thanks Ryan, will do.');
     expect(d).toMatchObject({ draftId: 'd1', threadId: 't1', to: 'ryan@farms.com' });

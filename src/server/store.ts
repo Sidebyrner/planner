@@ -133,6 +133,7 @@ export const DEFAULT_SETTINGS: Settings = {
   dailyCapMin: 0,
   gmailCapture: { starred: true, label: true },
   gmailLabel: 'Planner',
+  gmailKeepLabel: 'Kept',
   rebookAfterHours: 0,
   workHours: [],
   busyMatch: [],
