@@ -223,6 +223,9 @@ describe('projects, waiting-on and batches', () => {
     expect((await api('POST', '/api/schedule/propose')).body.blocks).toEqual([]);
 
     planner.store.updateTask(task.id, { followUpAt: new Date(Date.now() - 60_000).toISOString() });
+    // Reading state changes nothing; the server's minute-by-minute housekeeping brings it back.
+    expect((await api('GET', '/api/state')).body.tasks.find((t: any) => t.id === task.id).status).toBe('waiting');
+    await planner.housekeeping();
     const back = (await api('GET', '/api/state')).body.tasks.find((t: any) => t.id === task.id);
     expect(back).toMatchObject({ status: 'todo', waitingOn: 'Sam' });
   });

@@ -22,12 +22,12 @@ final class SyncEngineTests: XCTestCase {
         try? FileManager.default.removeItem(at: cacheDir)
     }
 
-    func makeEngine(busy: Set<String>? = nil, bridge: Bool = true) -> SyncEngine {
+    func makeEngine(busy: Set<String>? = nil, bridge: Bool = true, device: DeviceIdentity? = nil) -> SyncEngine {
         SyncEngine(
             api: PlannerAPI(baseURL: URL(string: "https://planner.test")!, token: "t", transport: stub),
             calendar: calendar,
             cache: PlannerCache(directory: cacheDir),
-            options: .init(isCalendarBridge: bridge, busyCalendarIDs: busy),
+            options: .init(isCalendarBridge: bridge, busyCalendarIDs: busy, device: device),
             now: { [now] in now }
         )
     }
@@ -225,5 +225,28 @@ final class SyncEngineTests: XCTestCase {
         }
         XCTAssertTrue(plannerBlocks.isEmpty)
         XCTAssertNil(engine.cachedState())
+    }
+
+    func testAnotherBridgeStillFetchesStateAndTakeOverIsSentOnce() async throws {
+        stub.on("PUT", "/api/device/events") { _ in
+            (409, #"{"error":"Connor's Mac is already syncing your calendars with Planner.","code":"other_bridge","bridge":{"name":"Connor's Mac"}}"#)
+        }
+        let engine = makeEngine(device: DeviceIdentity(id: "phone-1", name: "iPhone"))
+
+        let refused = try await engine.sync()
+        XCTAssertEqual(refused.bridgeRefusal?.code, "other_bridge")
+        XCTAssertFalse(refused.calendarSynced)
+        XCTAssertNotNil(refused.state)
+        var body = try stub.lastBody("PUT", "/api/device/events")
+        XCTAssertEqual((body["device"] as? [String: Any])?["id"] as? String, "phone-1")
+        XCTAssertNil(body["takeOver"])
+
+        serverReturns([])
+        engine.takeOverNextSync = true
+        let taken = try await engine.sync()
+        XCTAssertNil(taken.bridgeRefusal)
+        body = try stub.lastBody("PUT", "/api/device/events")
+        XCTAssertEqual(body["takeOver"] as? Bool, true)
+        XCTAssertFalse(engine.takeOverNextSync)
     }
 }

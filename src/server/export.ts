@@ -1,4 +1,5 @@
 import type { Settings } from '../shared/types.js';
+import { Conflict } from './errors.js';
 import type { Store } from './store.js';
 
 /**
@@ -20,7 +21,7 @@ export interface ExportData {
 const TABLES = ['projects', 'tasks', 'events'] as const;
 type Table = (typeof TABLES)[number];
 
-export class ImportRefused extends Error {}
+export class ImportRefused extends Conflict {}
 
 const columns = (store: Store, table: Table) =>
   (store.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
@@ -57,8 +58,7 @@ export function importData(store: Store, data: ExportData, opts: { replace?: boo
   }
 
   const counts = { projects: 0, tasks: 0, events: 0 };
-  store.db.exec('BEGIN');
-  try {
+  store.transaction(() => {
     // Children first when wiping.
     for (const t of [...TABLES].reverse()) store.db.exec(`DELETE FROM ${t}`);
     for (const t of TABLES) {
@@ -79,10 +79,6 @@ export function importData(store: Store, data: ExportData, opts: { replace?: boo
       }
     }
     if (data.settings && typeof data.settings === 'object') store.setValue('settings', data.settings);
-    store.db.exec('COMMIT');
-  } catch (err) {
-    store.db.exec('ROLLBACK');
-    throw err;
-  }
+  });
   return counts;
 }

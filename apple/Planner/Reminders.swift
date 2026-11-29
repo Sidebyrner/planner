@@ -2,7 +2,7 @@ import Foundation
 import PlannerKit
 import UserNotifications
 
-/// Local notifications at the start of Planner's blocks and when a follow-up is due.
+/// Local notifications at the start and end of Planner's task blocks and when a follow-up is due.
 /// Each device schedules its own from the synced state, so nothing extra runs on the server.
 enum Reminders {
     private static let prefix = "planner."
@@ -10,6 +10,9 @@ enum Reminders {
     private static let limit = 50
 
     static let followUpCategory = "planner.followup"
+    /// "Did it happen?" when a task block ends, for one task / for a Quick block.
+    static let blockEndCategory = "planner.blockend"
+    static let batchEndCategory = "planner.blockend.batch"
     private static let notifiedRepliesKey = "planner.notifiedReplies"
 
     enum Action: String {
@@ -17,6 +20,9 @@ enum Reminders {
         case email = "planner.followup.email"
         case snooze = "planner.followup.snooze"
         case gotIt = "planner.followup.gotit"
+        case finished = "planner.block.finished"
+        case workedOn = "planner.block.workedon"
+        case missed = "planner.block.missed"
     }
 
     /// Message, Email, Snooze and Got it on a follow-up notification.
@@ -28,7 +34,13 @@ enum Reminders {
             UNNotificationAction(identifier: Action.gotIt.rawValue, title: "Got it", options: [], icon: UNNotificationActionIcon(systemImageName: "checkmark")),
         ]
         let category = UNNotificationCategory(identifier: followUpCategory, actions: actions, intentIdentifiers: [], options: [])
-        UNUserNotificationCenter.current().setNotificationCategories([category])
+
+        let finished = UNNotificationAction(identifier: Action.finished.rawValue, title: "Done: finished", options: [], icon: UNNotificationActionIcon(systemImageName: "checkmark.circle"))
+        let workedOn = UNNotificationAction(identifier: Action.workedOn.rawValue, title: "Worked on it", options: [], icon: UNNotificationActionIcon(systemImageName: "clock.badge.checkmark"))
+        let missed = UNNotificationAction(identifier: Action.missed.rawValue, title: "Missed: find new time", options: [.foreground], icon: UNNotificationActionIcon(systemImageName: "arrow.uturn.backward.circle"))
+        let blockEnd = UNNotificationCategory(identifier: blockEndCategory, actions: [finished, workedOn, missed], intentIdentifiers: [], options: [])
+        let batchEnd = UNNotificationCategory(identifier: batchEndCategory, actions: [finished, missed], intentIdentifiers: [], options: [])
+        UNUserNotificationCenter.current().setNotificationCategories([category, blockEnd, batchEnd])
     }
 
     static func requestPermission() async -> Bool {
@@ -61,6 +73,15 @@ enum Reminders {
             ].compactMap { $0 }.joined(separator: " · ")
             content.sound = .default
             requests.append((event.startAt, request("\(prefix)block.\(event.id)", content, at: event.startAt)))
+
+            // When it ends: did it happen? Planner's own blocks only (they can be marked).
+            guard event.source == .local, event.outcome == nil else { continue }
+            let ended = UNMutableNotificationContent()
+            ended.title = "Did it happen? \(event.title)"
+            ended.body = "Mark the block so Planner knows whether to find more time."
+            ended.categoryIdentifier = event.isBatch ? batchEndCategory : blockEndCategory
+            ended.userInfo = ["blockId": event.id]
+            requests.append((event.endAt, request("\(prefix)blockend.\(event.id)", ended, at: event.endAt)))
         }
 
         for task in tasks where task.isWaiting {
@@ -123,8 +144,29 @@ final class NotificationHandler: NSObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let action = response.actionIdentifier
-        guard let taskId = response.notification.request.content.userInfo["taskId"] as? String else { return }
+        let info = response.notification.request.content.userInfo
+        if let blockId = info["blockId"] as? String {
+            await handleBlock(action: action, blockId: blockId)
+            return
+        }
+        guard let taskId = info["taskId"] as? String else { return }
         await handle(action: action, taskId: taskId)
+    }
+
+    /// Done or Missed straight from the end-of-block notification. Missed opens the app,
+    /// where the new time Planner proposes waits to be booked.
+    private func handleBlock(action: String, blockId: String) async {
+        guard let model else { return }
+        if model.state == nil { await model.start() }
+        guard let block = model.event(id: blockId) else { return }
+        switch Reminders.Action(rawValue: action) {
+        case .finished: await model.mark(block, .done, finish: true)
+        case .workedOn: await model.mark(block, .done)
+        case .missed:
+            await model.mark(block, .missed)
+            router?.go(.calendar)
+        default: router?.go(.today) // tapped: Today lists it under "Did these happen?"
+        }
     }
 
     private func handle(action: String, taskId: String) async {
@@ -136,6 +178,7 @@ final class NotificationHandler: NSObject, UNUserNotificationCenterDelegate {
         case .email: router?.open(.nudge(taskId: taskId, channel: .email))
         case .snooze: await model.snooze(task, days: 2)
         case .gotIt: await model.gotIt(task)
+        case .finished, .workedOn, .missed: break
         case nil: router?.open(.nudge(taskId: taskId))
         }
     }

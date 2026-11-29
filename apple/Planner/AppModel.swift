@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import PlannerKit
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Everything the views show and do. Talks to the server through PlannerKit.
 @Observable
@@ -12,6 +15,22 @@ final class AppModel {
         static let tokenAccount = "deviceToken"
         static let calendarBridge = "isCalendarBridge"
         static let reminders = "remindersEnabled"
+        static let deviceID = "deviceID"
+    }
+
+    /// This install, as the server knows it when it is the calendar bridge.
+    private static var deviceIdentity: DeviceIdentity {
+        let id = UserDefaults.standard.string(forKey: Keys.deviceID) ?? {
+            let new = UUID().uuidString
+            UserDefaults.standard.set(new, forKey: Keys.deviceID)
+            return new
+        }()
+        #if os(macOS)
+        let name = Host.current().localizedName ?? "Mac"
+        #else
+        let name = UIDevice.current.name
+        #endif
+        return DeviceIdentity(id: id, name: name)
     }
 
     /// Local notifications at block start and follow-up time.
@@ -69,9 +88,17 @@ final class AppModel {
     private(set) var state: AppState?
     var proposal: ScheduleProposal?
     private(set) var isSyncing = false
-    private(set) var lastSyncAt: Date?
+    /// When a sync last went through, kept across launches for the "Last synced" note.
+    private(set) var lastSyncAt: Date? = UserDefaults.standard.object(forKey: "lastSyncAt") as? Date {
+        didSet { UserDefaults.standard.set(lastSyncAt, forKey: "lastSyncAt") }
+    }
     /// Why the last sync failed; the UI keeps showing the saved state.
     private(set) var syncError: String?
+    /// Why the server wouldn't take this device's calendars (another device is the bridge,
+    /// or Google Calendar is connected). Everything else still synced.
+    private(set) var bridgeRefusal: SyncEngine.BridgeRefusal?
+    /// Changes made while the server couldn't be reached, waiting to be sent.
+    private(set) var pendingChanges = 0
     /// A user action that failed. Shown as an alert.
     var actionError: String?
     private(set) var rejectedMoves: [DeviceSyncResult.Rejection] = []
@@ -111,7 +138,8 @@ final class AppModel {
         self.isCalendarBridge = UserDefaults.standard.object(forKey: Keys.calendarBridge) as? Bool ?? Self.bridgeByDefault
         self.remindersEnabled = UserDefaults.standard.bool(forKey: Keys.reminders)
         rebuildEngine()
-        state = self.cache.loadState()
+        state = engine?.cachedStateWithPending() ?? self.cache.loadState()
+        pendingChanges = engine?.outbox.count ?? 0
         refreshCalendarInfo()
     }
 
@@ -127,8 +155,9 @@ final class AppModel {
             api: PlannerAPI(baseURL: url, token: token),
             calendar: calendarStore,
             cache: cache,
-            options: .init(isCalendarBridge: isCalendarBridge, busyCalendarIDs: busyCalendarIDs)
+            options: .init(isCalendarBridge: isCalendarBridge, busyCalendarIDs: busyCalendarIDs, device: Self.deviceIdentity)
         )
+        bridgeRefusal = nil
     }
 
     private func refreshCalendarInfo() {
@@ -163,17 +192,36 @@ final class AppModel {
                 if let fresh = try? await engine.api.state() { self.state = fresh }
             }
             rejectedMoves = report.rejected
+            bridgeRefusal = report.bridgeRefusal
+            pendingChanges = engine.outbox.count
+            if !report.changesRefused.isEmpty {
+                actionError = "Some changes made offline couldn't be saved: \(report.changesRefused.joined(separator: " "))"
+            }
             lastSyncAt = Date()
             await refreshReminders(requestPermission: false)
             syncError = nil
             suggestedServer = nil
         } catch PlannerAPIError.notPlanner {
+            pendingChanges = engine.outbox.count
             syncError = PlannerAPIError.notPlanner.localizedDescription
             if suggestedServer == nil { suggestedServer = await alternativeServer() }
         } catch {
-            syncError = error.localizedDescription
+            pendingChanges = engine.outbox.count
+            syncError = Outbox.isOffline(error) ? "Can't reach the Planner server. Changes you make are kept and sent when it's back." : error.localizedDescription
         }
         refreshCalendarInfo()
+    }
+
+    /// Make this device the calendar bridge in place of the one the server has.
+    func takeOverCalendarBridge() async {
+        engine?.takeOverNextSync = true
+        await sync()
+    }
+
+    /// Leave calendar syncing to the other device (or to Google).
+    func stopBeingCalendarBridge() {
+        isCalendarBridge = false
+        Task { await sync() }
     }
 
     /// Apple Calendar changed. Our own writes also land here, so skip the echo
@@ -209,6 +257,39 @@ final class AppModel {
         if let saved { state = saved }
     }
 
+    /// Makes a change that can wait for the server: shown straight away, sent now if the
+    /// server can be reached, otherwise kept (on disk) and sent by the next sync. Anything
+    /// already waiting goes first, so changes arrive in the order they were made.
+    @discardableResult
+    func send(_ kind: PendingChange.Kind) async -> (ok: Bool, marked: BlockMarkResult?) {
+        guard let engine else {
+            actionError = "Add the server address and device token in Settings."
+            return (false, nil)
+        }
+        let change = PendingChange(kind)
+        let saved = showBeforeSync { Outbox.apply(kind, to: &$0) }
+        if !engine.outbox.isEmpty {
+            engine.enqueue(change)
+            pendingChanges = engine.outbox.count
+            await sync()
+            return (true, nil)
+        }
+        do {
+            let marked = try await engine.api.send(change)
+            await sync()
+            return (true, marked)
+        } catch where Outbox.isOffline(error) {
+            engine.enqueue(change)
+            pendingChanges = engine.outbox.count
+            syncError = "Can't reach the Planner server. Changes you make are kept and sent when it's back."
+            return (true, nil)
+        } catch {
+            restore(saved)
+            actionError = error.localizedDescription
+            return (false, nil)
+        }
+    }
+
     /// Runs `work` against the server, then syncs so the calendar follows.
     @discardableResult
     func perform(_ work: (PlannerAPI) async throws -> Void) async -> Bool {
@@ -231,15 +312,15 @@ final class AppModel {
     }
 
     func capture(_ text: String) async -> Bool {
-        await perform { _ = try await $0.capture(text) }
+        await send(.capture(text: text)).ok
     }
 
     func toggleDone(_ task: PlannerTask) async {
-        await perform { _ = try await $0.updateTask(id: task.id, TaskPatch(status: task.isDone ? .todo : .done)) }
+        await send(.updateTask(id: task.id, patch: TaskPatch(status: task.isDone ? .todo : .done)))
     }
 
     func delete(_ task: PlannerTask) async {
-        await perform { try await $0.deleteTask(id: task.id) }
+        await send(.deleteTask(id: task.id))
     }
 
     func removeBlock(_ event: CalEvent) async {
@@ -405,7 +486,7 @@ final class AppModel {
 
     @discardableResult
     func update(_ task: PlannerTask, _ patch: TaskPatch) async -> Bool {
-        await perform { _ = try await $0.updateTask(id: task.id, patch) }
+        await send(.updateTask(id: task.id, patch: patch)).ok
     }
 
     func toggleStep(_ item: ChecklistItem, of task: PlannerTask) async {

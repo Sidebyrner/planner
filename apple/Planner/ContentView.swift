@@ -247,9 +247,18 @@ struct SyncBanner: View {
         if let error = model.syncError {
             pill(
                 systemImage: "wifi.exclamationmark",
-                title: "Not synced",
-                detail: error,
+                title: model.pendingChanges > 0
+                    ? "Not synced · \(model.pendingChanges) \(model.pendingChanges == 1 ? "change" : "changes") waiting"
+                    : "Not synced",
+                detail: [error, model.lastSyncAt.map { "Last synced \(Format.relative($0))." }].compactMap { $0 }.joined(separator: " "),
                 action: model.suggestedServer != nil ? ("Use :8443", useSuggestion) : ("Retry", retry)
+            )
+        } else if let refusal = model.bridgeRefusal {
+            pill(
+                systemImage: "calendar.badge.exclamationmark",
+                title: refusal.code == "google_connected" ? "Calendar comes from Google" : "Another device syncs your calendars",
+                detail: refusal.message,
+                action: refusal.code == "other_bridge" ? ("Use This Device", takeOver) : ("Turn Off Here", stopBridging)
             )
         } else if !model.rejectedMoves.isEmpty {
             pill(
@@ -263,6 +272,14 @@ struct SyncBanner: View {
 
     private func useSuggestion() {
         model.useSuggestedServer()
+    }
+
+    private func takeOver() {
+        Task { await model.takeOverCalendarBridge() }
+    }
+
+    private func stopBridging() {
+        model.stopBeingCalendarBridge()
     }
 
     private func retry() {

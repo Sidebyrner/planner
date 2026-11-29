@@ -45,8 +45,21 @@ const { app, planner, watcher } = createApp({
   backup,
 });
 watcher?.start();
-// Look for replies from people you're waiting on, if Gmail is connected.
-setInterval(() => void planner.checkRepliesIfStale().catch(() => {}), 10 * 60 * 1000).unref();
+// Follow-ups coming due, the Google Calendar pull and Gmail reply checks (see Planner.housekeeping).
+let tidying = false;
+const housekeeping = async () => {
+  if (tidying) return;
+  tidying = true;
+  try {
+    await planner.housekeeping();
+  } catch (err) {
+    console.error('Housekeeping failed:', err);
+  } finally {
+    tidying = false;
+  }
+};
+void housekeeping();
+setInterval(() => void housekeeping(), 60 * 1000).unref();
 // A copy of the database once a day (checked hourly, so a restart can't skip one), keeping the last BACKUP_KEEP.
 const runBackup = () => {
   try {

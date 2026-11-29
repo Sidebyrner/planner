@@ -22,6 +22,9 @@ public enum PlannerAPIError: Error, Equatable, LocalizedError {
     case unauthorized
     /// The server answered with an error; `message` is its `error` field.
     case server(status: Int, message: String)
+    /// The server won't take this device's calendars: Google Calendar is connected
+    /// (`google_connected`) or another device is the calendar bridge (`other_bridge`).
+    case notBridge(code: String, message: String)
     case invalidResponse
     /// Something answered at this address, but it isn't the Planner app (a plain 404).
     case notPlanner
@@ -30,6 +33,7 @@ public enum PlannerAPIError: Error, Equatable, LocalizedError {
         switch self {
         case .unauthorized: "The server didn't accept the device token. Check it in Settings."
         case let .server(_, message): message
+        case let .notBridge(_, message): message
         case .invalidResponse: "The server sent a response Planner couldn't read."
         case .notPlanner: "That address isn't the Planner app. Check the server address in Settings."
         }
@@ -186,7 +190,10 @@ public struct PlannerAPI: Sendable {
     }
 
     private struct OK: Decodable {}
-    private struct ErrorBody: Decodable { var error: String }
+    private struct ErrorBody: Decodable {
+        var error: String
+        var code: String?
+    }
 
     private func call<Response: Decodable>(
         _ method: String,
@@ -209,7 +216,11 @@ public struct PlannerAPI: Sendable {
         guard let http = response as? HTTPURLResponse else { throw PlannerAPIError.invalidResponse }
         if http.statusCode == 401 { throw PlannerAPIError.unauthorized }
         guard (200..<300).contains(http.statusCode) else {
-            let serverMessage = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error
+            let errorBody = try? JSONDecoder().decode(ErrorBody.self, from: data)
+            let serverMessage = errorBody?.error
+            if let code = errorBody?.code, ["google_connected", "other_bridge"].contains(code), let serverMessage {
+                throw PlannerAPIError.notBridge(code: code, message: serverMessage)
+            }
             // Planner's own 404s ("No task with id …") carry a message; a bare one means a wrong address.
             if http.statusCode == 404 && serverMessage == nil { throw PlannerAPIError.notPlanner }
             let message = serverMessage ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)

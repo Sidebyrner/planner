@@ -1,12 +1,13 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { UserError } from './errors.js';
 import { z } from 'zod';
 import { PROJECT_COLORS, type AppState } from '../shared/types.js';
 import { randomToken, type Auth } from './auth.js';
 import { backupDatabase, type BackupConfig } from './backup.js';
 import { DeviceSync, syncDevice } from './device.js';
-import { exportData, ImportRefused, importData, type ExportData } from './export.js';
+import { exportData, importData, type ExportData } from './export.js';
 import { Inbox } from './inbox.js';
-import { NotFound, ReadOnly, TimezoneUnset, type Planner } from './planner.js';
+import type { Planner } from './planner.js';
 
 const when = z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Not a valid date');
 const hm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
@@ -127,6 +128,7 @@ export const SettingsPatch = z
     busyMatch: z.array(z.string().trim().min(1).max(100)).max(20),
     ignoreMatch: z.array(z.string().trim().min(1).max(100)).max(50),
     ignoredSeries: z.array(z.string().min(1).max(500)).max(200),
+    rebookAfterHours: z.number().int().min(0).max(72),
   })
   .partial();
 
@@ -187,14 +189,16 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
         ? res.redirect(`planner://gmail-connected${message ? `?error=${encodeURIComponent(message)}` : ''}`)
         : res.redirect('/');
     try {
-      if (error) throw new Error(`Google declined the connection (${error}).`);
-      if (!code || !state || !(fromApp || cookieOk)) throw new Error('The connection attempt expired. Start again from Settings.');
+      if (error) throw new UserError(`Google declined the connection (${error}).`);
+      if (!code || !state || !(fromApp || cookieOk)) throw new UserError('The connection attempt expired. Start again from Settings.');
       if (state.startsWith('gmail.') && planner.gmail) {
         await planner.gmail.exchangeCode(code);
         inbox.clearCache();
         await planner.checkReplies().catch(() => {});
       } else {
         await planner.google.exchangeCode(code);
+        // Google is the calendar now: drop the device's mirror so nothing shows twice.
+        planner.dropDeviceMirror();
         await planner.sync();
       }
       back();
@@ -220,12 +224,8 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
     google: planner.google.status(),
   });
 
-  r.get('/state', h(async () => {
-    await planner.syncIfStale().catch(() => {});
-    await planner.checkRepliesIfStale().catch(() => {});
-    planner.resurfaceWaiting();
-    return state();
-  }));
+  // Read-only: syncing and resurfacing follow-ups happen in Planner.housekeeping, on a timer.
+  r.get('/state', h(() => state()));
 
   r.get('/projects', h(() => planner.listProjects({ includeArchived: true })));
   r.post('/projects', h((req) => planner.createProject(ProjectCreate.parse(req.body))));
@@ -278,15 +278,10 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
   r.post('/import', h((req, res) => {
     const body = req.body as ExportData;
     const settings = SettingsPatch.parse(body?.settings ?? {});
-    try {
-      const imported = importData(planner.store, { ...body, settings: { ...planner.getSettings(), ...settings } }, {
-        replace: req.query.replace === 'true',
-      });
-      return { ok: true, imported };
-    } catch (err) {
-      if (err instanceof ImportRefused) return res.status(409).json({ error: err.message });
-      throw err;
-    }
+    const imported = importData(planner.store, { ...body, settings: { ...planner.getSettings(), ...settings } }, {
+      replace: req.query.replace === 'true',
+    });
+    return { ok: true, imported };
   }));
 
   r.post('/backup', h((_req, res) => {
@@ -325,7 +320,7 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
   // The app asks for a one-time link, opens it in Google's sign-in sheet, and comes back to
   // planner://gmail-connected.
   r.post('/gmail/link', h((req) => {
-    if (!planner.gmail?.configured) throw new Error('Google is not set up on this server. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.');
+    if (!planner.gmail?.configured) throw new UserError('Google is not set up on this server. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.');
     const state = `gmail.app.${randomToken()}`;
     const states = Object.fromEntries(Object.entries(appStates()).filter(([, exp]) => exp > Date.now()));
     states[state] = Date.now() + 10 * 60 * 1000;
@@ -362,13 +357,11 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
     if (err instanceof z.ZodError) {
       return void res.status(400).json({ error: err.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; ') });
     }
-    if (err instanceof NotFound) return void res.status(404).json({ error: err.message });
-    if (err instanceof ReadOnly) return void res.status(409).json({ error: err.message });
-    if (err instanceof TimezoneUnset) return void res.status(409).json({ error: err.message });
-    const message = err instanceof Error ? err.message : 'Something went wrong.';
-    const expected = /must end after|Invalid date|Google|Gmail|sync window|already a project|project (needs|tag needs)|email thread|No one to reply/.test(message);
-    if (!expected) console.error(err);
-    res.status(expected ? 400 : 500).json({ error: expected ? message : 'Something went wrong on the server.' });
+    if (err instanceof UserError) {
+      return void res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}), ...err.details });
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong on the server.' });
   });
 
   return r;

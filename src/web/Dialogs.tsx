@@ -606,6 +606,10 @@ export function SettingsDialog(props: {
           </label>
         </div>
         <label>
+          Rebook blocks nobody marks, after (hours; 0 = never)
+          <input type="number" min={0} max={72} value={s.rebookAfterHours} onChange={(e) => setS({ ...s, rebookAfterHours: Number(e.target.value) })} />
+        </label>
+        <label>
           Timezone
           <input list="zones" value={s.timezone} onChange={(e) => setS({ ...s, timezone: e.target.value })} required />
           <datalist id="zones">

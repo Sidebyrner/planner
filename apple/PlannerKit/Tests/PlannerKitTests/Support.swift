@@ -66,6 +66,8 @@ enum Fixture {
     }
     """
 
+    static let task = #"{"id":"t1","title":"Write report","notes":"","status":"todo","priority":3,"estimateMin":90,"dueAt":null,"createdAt":"2026-11-20T10:00:00.000Z","completedAt":null}"#
+
     static let state = """
     {
       "tasks": [

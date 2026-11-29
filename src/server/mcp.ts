@@ -1,4 +1,5 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { UserError } from './errors.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { Request, Response } from 'express';
 import { DateTime } from 'luxon';
@@ -129,7 +130,7 @@ export function buildMcpServer(planner: Planner): McpServer {
       planner.resurfaceWaiting();
       const settings = planner.getSettings();
       const day = (date ? DateTime.fromISO(date, { zone: settings.timezone }) : DateTime.now().setZone(settings.timezone)).startOf('day');
-      if (!day.isValid) throw new Error('date must look like 2026-11-24');
+      if (!day.isValid) throw new UserError('date must look like 2026-11-24');
       const now = Date.now();
       const nowIso = new Date(now).toISOString();
       const future = planner.listEvents({ from: nowIso });
@@ -246,7 +247,7 @@ export function buildMcpServer(planner: Planner): McpServer {
     },
     tool(async ({ id, items }) => {
       const task = planner.listTasks().find((t) => t.id === id);
-      if (!task) throw new Error(`No task with id ${id}`);
+      if (!task) throw new UserError(`No task with id ${id}`);
       const existing = new Map(task.checklist.map((c) => [c.text.toLowerCase(), c]));
       const checklist = items.map((text) => existing.get(text.toLowerCase()) ?? { id: randomUUID(), text, done: false });
       return planner.updateTask(id, { checklist });
@@ -262,10 +263,10 @@ export function buildMcpServer(planner: Planner): McpServer {
     },
     tool(async ({ id, item, done }) => {
       const task = planner.listTasks().find((t) => t.id === id);
-      if (!task) throw new Error(`No task with id ${id}`);
+      if (!task) throw new UserError(`No task with id ${id}`);
       const needle = item.toLowerCase();
       const target = task.checklist.find((c) => c.id === item) ?? task.checklist.find((c) => c.text.toLowerCase().startsWith(needle));
-      if (!target) throw new Error(`No step matching "${item}". Steps: ${task.checklist.map((c) => c.text).join(' | ') || 'none'}`);
+      if (!target) throw new UserError(`No step matching "${item}". Steps: ${task.checklist.map((c) => c.text).join(' | ') || 'none'}`);
       return planner.updateTask(id, { checklist: task.checklist.map((c) => (c === target ? { ...c, done: done ?? true } : c)) });
     }),
   );

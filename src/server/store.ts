@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { UserError } from './errors.js';
 import { randomUUID } from 'node:crypto';
 import type { CalEvent, ChecklistItem, Contact, Link, Project, Recurrence, Settings, Task, TimeWindow } from '../shared/types.js';
 
@@ -45,6 +46,55 @@ CREATE TABLE IF NOT EXISTS projects (
 );
 `;
 
+/**
+ * Schema changes, applied once each, in order; PRAGMA user_version counts how many a
+ * database has had. Append new ones at the end and never edit one that has shipped: a
+ * migration can rename, drop or backfill, not just add.
+ */
+const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
+  // 1. Everything added before migrations were versioned. Checks each column, so a
+  //    database from any earlier version catches up.
+  (db) => {
+    const columns = (table: string) => (db.prepare(`PRAGMA table_info(${table})`).all() as Row[]).map((c) => c.name);
+    const addColumns = (table: string, defs: Record<string, string>) => {
+      const have = columns(table);
+      for (const [name, def] of Object.entries(defs)) {
+        if (!have.includes(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
+      }
+    };
+    addColumns('events', {
+      external_id: 'TEXT',
+      project_id: 'TEXT',
+      task_ids: "TEXT NOT NULL DEFAULT '[]'",
+      ignored: 'INTEGER NOT NULL DEFAULT 0',
+      outcome: 'TEXT',
+    });
+    addColumns('tasks', {
+      project_id: 'TEXT',
+      checklist: "TEXT NOT NULL DEFAULT '[]'",
+      waiting_on: 'TEXT',
+      follow_up_at: 'TEXT',
+      links: "TEXT NOT NULL DEFAULT '[]'",
+      contact: 'TEXT',
+      source: 'TEXT',
+      external_ref: 'TEXT',
+      recurrence: 'TEXT',
+      series_id: 'TEXT',
+      show_from: 'TEXT',
+      waiting_since: 'TEXT',
+      replied_at: 'TEXT',
+      reply_snippet: 'TEXT',
+    });
+    addColumns('projects', { links: "TEXT NOT NULL DEFAULT '[]'" });
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS events_external ON events(source, external_id) WHERE external_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS tasks_project ON tasks(project_id);
+      CREATE INDEX IF NOT EXISTS tasks_external ON tasks(source, external_ref);
+      CREATE INDEX IF NOT EXISTS tasks_series ON tasks(series_id);
+    `);
+  },
+];
+
 export const DEFAULT_SETTINGS: Settings = {
   timezone: 'UTC',
   timezoneConfirmed: false,
@@ -55,6 +105,7 @@ export const DEFAULT_SETTINGS: Settings = {
   horizonDays: 14,
   bufferMin: 0,
   bufferMinEventMin: 120,
+  rebookAfterHours: 0,
   workHours: [],
   busyMatch: [],
   ignoreMatch: [],
@@ -149,7 +200,7 @@ export function slugTag(value: string): string {
 /** Normalise any parseable timestamp to UTC ISO so string comparison in SQL is safe. */
 export function iso(value: string): string {
   const d = new Date(value);
-  if (Number.isNaN(d.getTime())) throw new Error(`Invalid date: ${value}`);
+  if (Number.isNaN(d.getTime())) throw new UserError(`Invalid date: ${value}`);
   return d.toISOString();
 }
 
@@ -178,44 +229,42 @@ export class Store {
     this.migrate();
   }
 
+  /**
+   * Runs `fn` in one transaction: all of it lands or none of it does. Nested calls join
+   * the outer one. Synchronous only: an `await` inside would let other requests' writes
+   * into the transaction.
+   */
+  transaction<T>(fn: () => T): T {
+    if (this.depth > 0) return fn();
+    this.db.exec('BEGIN');
+    this.depth++;
+    try {
+      const out = fn();
+      this.db.exec('COMMIT');
+      return out;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    } finally {
+      this.depth--;
+    }
+  }
+
+  private depth = 0;
+
+  /** How far this database's schema has got: the number of MIGRATIONS applied. */
+  get schemaVersion(): number {
+    return (this.db.prepare('PRAGMA user_version').get() as Row).user_version as number;
+  }
+
+  /** Applies the MIGRATIONS this database hasn't had yet, each in its own transaction. */
   private migrate(): void {
-    const columns = (table: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as Row[]).map((c) => c.name);
-    const addColumns = (table: string, defs: Record<string, string>) => {
-      const have = columns(table);
-      for (const [name, def] of Object.entries(defs)) {
-        if (!have.includes(name)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
-      }
-    };
-    addColumns('events', {
-      external_id: 'TEXT',
-      project_id: 'TEXT',
-      task_ids: "TEXT NOT NULL DEFAULT '[]'",
-      ignored: 'INTEGER NOT NULL DEFAULT 0',
-      outcome: 'TEXT',
-    });
-    addColumns('tasks', {
-      project_id: 'TEXT',
-      checklist: "TEXT NOT NULL DEFAULT '[]'",
-      waiting_on: 'TEXT',
-      follow_up_at: 'TEXT',
-      links: "TEXT NOT NULL DEFAULT '[]'",
-      contact: 'TEXT',
-      source: 'TEXT',
-      external_ref: 'TEXT',
-      recurrence: 'TEXT',
-      series_id: 'TEXT',
-      show_from: 'TEXT',
-      waiting_since: 'TEXT',
-      replied_at: 'TEXT',
-      reply_snippet: 'TEXT',
-    });
-    addColumns('projects', { links: "TEXT NOT NULL DEFAULT '[]'" });
-    this.db.exec(`
-      CREATE UNIQUE INDEX IF NOT EXISTS events_external ON events(source, external_id) WHERE external_id IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS tasks_project ON tasks(project_id);
-      CREATE INDEX IF NOT EXISTS tasks_external ON tasks(source, external_ref);
-      CREATE INDEX IF NOT EXISTS tasks_series ON tasks(series_id);
-    `);
+    for (let v = this.schemaVersion; v < MIGRATIONS.length; v++) {
+      this.transaction(() => {
+        MIGRATIONS[v](this.db);
+        this.db.exec(`PRAGMA user_version = ${v + 1}`);
+      });
+    }
   }
 
   // ---- projects
@@ -238,8 +287,8 @@ export class Store {
   createProject(input: ProjectInput & { name: string }): Project {
     const id = randomUUID();
     const tag = slugTag(input.tag || input.name);
-    if (!tag) throw new Error('A project needs a name with at least one letter or digit.');
-    if (this.getProjectByTag(tag)) throw new Error(`There is already a project tagged #${tag}.`);
+    if (!tag) throw new UserError('A project needs a name with at least one letter or digit.');
+    if (this.getProjectByTag(tag)) throw new UserError(`There is already a project tagged #${tag}.`);
     const order = (this.db.prepare('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM projects').get() as Row).n;
     this.db
       .prepare(
@@ -267,9 +316,9 @@ export class Store {
     if (!cur) return null;
     const next = { ...cur, ...patch };
     const tag = slugTag(next.tag);
-    if (!tag) throw new Error('A project tag needs at least one letter or digit.');
+    if (!tag) throw new UserError('A project tag needs at least one letter or digit.');
     const clash = this.getProjectByTag(tag);
-    if (clash && clash.id !== id) throw new Error(`There is already a project tagged #${tag}.`);
+    if (clash && clash.id !== id) throw new UserError(`There is already a project tagged #${tag}.`);
     this.db
       .prepare(
         `UPDATE projects SET name = ?, tag = ?, color = ?, emoji = ?, archived = ?, sort_order = ?, windows = ?,
@@ -466,7 +515,7 @@ export class Store {
     const id = randomUUID();
     const startAt = iso(input.startAt);
     const endAt = iso(input.endAt);
-    if (endAt <= startAt) throw new Error('An event must end after it starts.');
+    if (endAt <= startAt) throw new UserError('An event must end after it starts.');
     this.db
       .prepare(
         `INSERT INTO events (id, title, notes, start_at, end_at, all_day, task_id, google_id, external_id, source,
@@ -498,7 +547,7 @@ export class Store {
     const next = { ...cur, ...patch };
     const startAt = iso(next.startAt);
     const endAt = iso(next.endAt);
-    if (endAt <= startAt) throw new Error('An event must end after it starts.');
+    if (endAt <= startAt) throw new UserError('An event must end after it starts.');
     this.db
       .prepare(
         `UPDATE events SET title = ?, notes = ?, start_at = ?, end_at = ?, all_day = ?,

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Conflict, UserError } from './errors.js';
 import type { CalEvent } from '../shared/types.js';
 import { NotFound, type Planner } from './planner.js';
 import { iso } from './store.js';
@@ -20,6 +21,10 @@ const when = z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Not a valid
  * Planner calendar match it.
  */
 export const DeviceSync = z.object({
+  /** Which device is sending. Older apps leave it out and are not checked. */
+  device: z.object({ id: z.string().min(1).max(100), name: z.string().max(100) }).optional(),
+  /** Make this device the calendar bridge, replacing whichever one was. */
+  takeOver: z.boolean().optional(),
   from: when,
   to: when,
   events: z
@@ -57,18 +62,51 @@ export interface DeviceSyncResult {
   rejected: { id: string; reason: string }[];
 }
 
+/** A bridge that hasn't synced for this long is presumed gone, and another device may take over. */
+export const BRIDGE_STALE_MS = 2 * 86400_000;
+
+export interface Bridge {
+  id: string;
+  name: string;
+  at: string;
+}
+
+/**
+ * Only one calendar source at a time. With Google Calendar connected, the server reads
+ * your calendar from Google, so a device mirroring the same calendars would double
+ * every event. And only one device may be the bridge, or the mirror flips between
+ * devices and a shared Planner calendar gets duplicates.
+ */
+function checkBridge(planner: Planner, input: DeviceSyncInput): void {
+  if (planner.google.status().connected) {
+    throw new Conflict(
+      'Google Calendar is connected on the server, so Planner reads your calendar from Google. Turn off "Sync this device\'s calendars" here, or disconnect Google in Settings.',
+      { code: 'google_connected' },
+    );
+  }
+  if (!input.device) return;
+  const bridge = planner.store.getValue<Bridge>('device_bridge');
+  const fresh = bridge && Date.now() - Date.parse(bridge.at) < BRIDGE_STALE_MS;
+  if (bridge && fresh && bridge.id !== input.device.id && !input.takeOver) {
+    throw new Conflict(`${bridge.name || 'Another device'} is already syncing your calendars with Planner. Use this device instead?`, {
+      code: 'other_bridge',
+      details: { bridge: { name: bridge.name, lastSyncAt: bridge.at } },
+    });
+  }
+}
+
 export async function syncDevice(planner: Planner, input: DeviceSyncInput): Promise<DeviceSyncResult> {
   const { store } = planner;
+  checkBridge(planner, input);
   const from = iso(input.from);
   const to = iso(input.to);
-  if (to <= from) throw new Error('The sync window must end after it starts.');
+  if (to <= from) throw new UserError('The sync window must end after it starts.');
 
   // Mirror device events. Done in one transaction so a half-applied sync never shows.
   const seen = new Set<string>();
   let upserted = 0;
   let removed = 0;
-  store.db.exec('BEGIN');
-  try {
+  store.transaction(() => {
     for (const e of input.events) {
       const startAt = iso(e.startAt);
       const endAt = iso(e.endAt);
@@ -86,11 +124,7 @@ export async function syncDevice(planner: Planner, input: DeviceSyncInput): Prom
         removed++;
       }
     }
-    store.db.exec('COMMIT');
-  } catch (err) {
-    store.db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 
   // Apply what the user did in Apple Calendar to events Planner wrote there.
   const rejected: DeviceSyncResult['rejected'] = [];
@@ -113,6 +147,8 @@ export async function syncDevice(planner: Planner, input: DeviceSyncInput): Prom
   // Only Planner's own events: device events came from the device, and Google
   // events reach the device through the Google account itself.
   const blocks = store.listEvents({ from, to }).filter((e) => e.source === 'local');
-  store.setValue('device_last_sync', { at: new Date().toISOString(), from, to, events: upserted });
+  const at = new Date().toISOString();
+  store.setValue('device_last_sync', { at, from, to, events: upserted });
+  if (input.device) store.setValue('device_bridge', { id: input.device.id, name: input.device.name, at } satisfies Bridge);
   return { upserted, removed, blocks, rejected };
 }
