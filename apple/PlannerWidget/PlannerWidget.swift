@@ -2,14 +2,19 @@ import PlannerKit
 import SwiftUI
 import WidgetKit
 
-// Home and Lock Screen widgets: what's on now and next. The widget fetches from the server itself
-// with the token shared through the Keychain group (no App Group needed).
+// Home and Lock Screen widgets (iPhone, iPad, Mac): what's on now and next, with buttons to tick
+// a block off, add time or start the next one now. The widget fetches from the server when it
+// can (token from the shared Keychain group) and otherwise draws the app's cached state from the
+// App Group, which the app refreshes on every sync.
 
 struct EventSnapshot: Hashable {
+    var id: String = ""
     var title: String
     var start: Date
     var end: Date
     var color: ProjectColor?
+    /// A Planner task block nobody has marked yet: it gets buttons.
+    var actionable = false
 }
 
 struct PlannerEntry: TimelineEntry {
@@ -51,41 +56,56 @@ struct Provider: TimelineProvider {
 
     static func load() async -> [PlannerEntry] {
         let now = Date()
-        guard let raw = SharedCredentials.serverURL, let url = URL(string: raw), let token = SharedCredentials.token, !token.isEmpty else {
+        let cache = SharedStore.cache()
+        var state: AppState?
+        if let api = try? PlannerConnection.api(), let fresh = try? await api.state() {
+            // Keep changes still waiting in the outbox (a tap made offline) on top.
+            var merged = fresh
+            for change in cache.loadOutbox() { Outbox.apply(change.kind, to: &merged, now: change.madeAt) }
+            state = merged
+        } else {
+            state = cache.loadState()
+        }
+        guard let state else {
             return [PlannerEntry(date: now, upcoming: [], openTasks: 0, followUps: 0, problem: "Open Planner to connect")]
         }
-        do {
-            let state = try await PlannerAPI(baseURL: url, token: token).state()
-            let projects = state.projects
-            func color(_ e: CalEvent) -> ProjectColor? {
-                if let id = e.projectId, let p = projects.first(where: { $0.id == id }) { return p.color }
-                let title = e.title.lowercased()
-                return projects.first { p in
-                    !p.archived && ((p.hostMatch.map { !$0.isEmpty && title.contains($0.lowercased()) } ?? false) || title.hasPrefix(p.name.lowercased()))
-                }?.color
-            }
-            let events = state.events
-                .filter { !$0.allDay && $0.endAt > now }
-                .sorted { $0.startAt < $1.startAt }
-                .prefix(12)
-                .map { EventSnapshot(title: $0.title, start: $0.startAt, end: $0.endAt, color: color($0)) }
-            let open = state.tasks.filter { $0.status == .todo && !$0.isUpcoming(now: now) }
-            let followUps = open.filter { $0.waitingOn != nil }.count
+        return entries(from: state, now: now)
+    }
 
-            // One entry now, then one at each start/end in the next few hours.
-            let horizon = now.addingTimeInterval(4 * 3600)
-            let changes = Set(events.flatMap { [$0.start, $0.end] }.filter { $0 > now && $0 < horizon })
-            return ([now] + changes.sorted()).map { at in
-                PlannerEntry(
-                    date: at,
-                    current: events.last { $0.start <= at && $0.end > at },
-                    upcoming: Array(events.filter { $0.start > at }.prefix(3)),
-                    openTasks: open.count,
-                    followUps: followUps
+    static func entries(from state: AppState, now: Date) -> [PlannerEntry] {
+        let projects = state.projects
+        let focus = SharedStore.focus
+        func color(_ e: CalEvent) -> ProjectColor? {
+            if let id = e.projectId, let p = projects.first(where: { $0.id == id }) { return p.color }
+            let title = e.title.lowercased()
+            return projects.first { p in
+                !p.archived && ((p.hostMatch.map { !$0.isEmpty && title.contains($0.lowercased()) } ?? false) || title.hasPrefix(p.name.lowercased()))
+            }?.color
+        }
+        let events = state.events
+            .filter { !$0.allDay && $0.endAt > now }
+            .sorted { $0.startAt < $1.startAt }
+            .prefix(12)
+            .map {
+                EventSnapshot(
+                    id: $0.id, title: $0.title, start: $0.startAt, end: $0.endAt, color: color($0),
+                    actionable: $0.isTaskBlock && $0.source == .local && $0.outcome == nil
                 )
             }
-        } catch {
-            return [PlannerEntry(date: now, upcoming: [], openTasks: 0, followUps: 0, problem: "Can't reach Planner")]
+        let open = state.tasks.filter { $0.status == .todo && !$0.isUpcoming(now: now) && (focus?.shows($0.projectId) ?? true) }
+        let followUps = open.filter { $0.waitingOn != nil }.count
+
+        // One entry now, then one at each start/end in the next few hours.
+        let horizon = now.addingTimeInterval(4 * 3600)
+        let changes = Set(events.flatMap { [$0.start, $0.end] }.filter { $0 > now && $0 < horizon })
+        return ([now] + changes.sorted()).map { at in
+            PlannerEntry(
+                date: at,
+                current: events.last { $0.start <= at && $0.end > at },
+                upcoming: Array(events.filter { $0.start > at }.prefix(3)),
+                openTasks: open.count,
+                followUps: followUps
+            )
         }
     }
 }
@@ -116,6 +136,7 @@ struct SmallView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
+                BlockButtons(event: e, isNow: entry.current != nil)
                 if entry.current != nil, let next = entry.upcoming.first {
                     Text("Then \(next.title)")
                         .font(.caption2)
@@ -129,6 +150,38 @@ struct SmallView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// Done and +15 on the block you're in; Start now on the next one. Taps run the intent without
+/// opening the app.
+struct BlockButtons: View {
+    let event: EventSnapshot
+    let isNow: Bool
+
+    var body: some View {
+        if event.actionable {
+            HStack(spacing: 6) {
+                if isNow {
+                    Button(intent: CompleteBlockIntent(blockID: event.id)) {
+                        Label("Done", systemImage: "checkmark")
+                    }
+                    .tint(.green)
+                    Button(intent: ExtendBlockIntent(blockID: event.id)) {
+                        Text("+15")
+                    }
+                } else {
+                    Button(intent: StartBlockNowIntent(blockID: event.id)) {
+                        Label("Start now", systemImage: "play.fill")
+                    }
+                }
+            }
+            .font(.caption2.weight(.semibold))
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.mini)
+            .labelStyle(.titleAndIcon)
+        }
     }
 }
 
@@ -216,7 +269,11 @@ struct PlannerWidget: Widget {
         }
         .configurationDisplayName("Now & Next")
         .description("What you're doing now and what's coming up.")
+        #if os(iOS)
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline, .accessoryCircular])
+        #else
+        .supportedFamilies([.systemSmall, .systemMedium])
+        #endif
     }
 }
 
@@ -224,5 +281,12 @@ struct PlannerWidget: Widget {
 struct PlannerWidgetBundle: WidgetBundle {
     var body: some Widget {
         PlannerWidget()
+        #if os(iOS)
+        BlockLiveActivity()
+        if #available(iOS 18.0, *) {
+            QuickAddControl()
+            DoneWithBlockControl()
+        }
+        #endif
     }
 }

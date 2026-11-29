@@ -61,6 +61,10 @@ On the calendar you can drag a block's bottom edge to change its length (Mac, iP
 
 On the Mac, each window keeps its own place; the menu bar has Now & Next and a quick add field; ⌃⌥Space opens Quick Add from any app; **Add to Planner** in the Services menu turns selected text into tasks; and text or links dragged onto the task list become tasks (onto the calendar, booked at that time). The iPad uses the Mac's layout: sidebar with the calendar beside it.
 
+Away from the app: the Now & Next widget (iPhone, iPad and Mac) has Done and +15 on the block you're in and Start now on the next one; on iPhone the block you're in also shows as a Live Activity on the Lock Screen and in the Dynamic Island, with the same buttons. Control Center has **Add to Planner** and **Done with Block** (iOS 18). Block notifications have Start, Done and Push 15 min. The share sheet's **Planner** turns a link, text or email into a task. Siri's Plan My Day asks before booking. A Focus filter (Settings > Focus > a Focus > Focus Filters > Planner) limits Planner's lists to the projects you pick.
+
+The app, widget and share extension share their cache through the App Group `group.com.sidebyrner.planner` (team-prefixed on the Mac). Signed builds need it on the app ID; with automatic signing Xcode adds it the first time.
+
 The iPhone and Mac apps keep working without a connection: ticking tasks and blocks, editing and deleting tasks, and quick add are kept on the device and sent, in order, when the server is reachable again.
 
 ## Connect an agent (MCP)

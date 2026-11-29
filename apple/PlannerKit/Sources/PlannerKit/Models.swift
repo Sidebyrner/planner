@@ -532,7 +532,7 @@ public struct InboxConversation: Codable, Hashable, Sendable, Identifiable {
 
 // MARK: - Request bodies
 
-public struct TaskDraft: Encodable, Hashable, Sendable {
+public struct TaskDraft: Codable, Hashable, Sendable {
     public var title: String
     public var notes: String?
     public var priority: Int?

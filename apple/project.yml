@@ -19,6 +19,10 @@ settings:
     CODE_SIGN_STYLE: Automatic
     # Apple developer team used to sign for devices (Xcode > Settings > Accounts).
     DEVELOPMENT_TEAM: H9B7A5KQP3
+    # App Group shared by the app, widget and share extension (see Shared/SharedStore.swift).
+    # The Mac uses the team-prefixed form, which needs no provisioning profile.
+    PLANNER_APP_GROUP: group.com.sidebyrner.planner
+    "PLANNER_APP_GROUP[sdk=macosx*]": $(TeamIdentifierPrefix)com.sidebyrner.planner
 
 targets:
   Planner:
@@ -29,9 +33,11 @@ targets:
       - path: Planner
         excludes: ["*.entitlements"]
       - Shared
+      - SharedIntents
     dependencies:
       - package: PlannerKit
       - target: PlannerWidget
+      - target: PlannerShare
         destinationFilters: [iOS]
     info:
       path: Planner/Info.plist
@@ -39,6 +45,9 @@ targets:
         CFBundleDisplayName: Planner
         # Keychain group shared with the widget (see Shared/Keychain.swift).
         PlannerKeychainGroup: $(AppIdentifierPrefix)com.sidebyrner.planner.shared
+        PlannerAppGroup: $(PLANNER_APP_GROUP)
+        # iPhone: the current task block on the Lock Screen and in the Dynamic Island.
+        NSSupportsLiveActivities: true
         LSApplicationCategoryType: public.app-category.productivity
         # Mac: "Add to Planner" in the Services menu for selected text (ServicesProvider).
         NSServices:
@@ -79,17 +88,20 @@ targets:
         "ENABLE_RESOURCE_ACCESS_CALENDARS[sdk=macosx*]": YES
         "ENABLE_RESOURCE_ACCESS_AUDIO_INPUT[sdk=macosx*]": YES
         "ENABLE_HARDENED_RUNTIME[sdk=macosx*]": YES
-        # iOS only: the Keychain group shared with the widget.
+        # The Keychain group (iOS) and App Group shared with the widget and share extension.
         "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": Planner/Planner-iOS.entitlements
         "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Planner/Planner-iOS.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": Planner/Planner-macOS.entitlements
 
   PlannerWidget:
     type: app-extension
-    platform: iOS
-    deploymentTarget: "17.0"
+    platform: auto
+    supportedDestinations: [iOS, macOS]
     sources:
-      - PlannerWidget
+      - path: PlannerWidget
+        excludes: ["*.entitlements"]
       - Shared
+      - SharedIntents
       - Planner/Format.swift
       - Planner/Theme.swift
     dependencies:
@@ -99,11 +111,49 @@ targets:
       properties:
         CFBundleDisplayName: Planner
         PlannerKeychainGroup: $(AppIdentifierPrefix)com.sidebyrner.planner.shared
+        PlannerAppGroup: $(PLANNER_APP_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sidebyrner.planner.widget
-        CODE_SIGN_ENTITLEMENTS: PlannerWidget/PlannerWidget.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": PlannerWidget/PlannerWidget.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": PlannerWidget/PlannerWidget.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": PlannerWidget/PlannerWidget-macOS.entitlements
+        "ENABLE_APP_SANDBOX[sdk=macosx*]": YES
+        "ENABLE_OUTGOING_NETWORK_CONNECTIONS[sdk=macosx*]": YES
+        "ENABLE_HARDENED_RUNTIME[sdk=macosx*]": YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+
+  # iPhone and iPad: "Add to Planner" in the share sheet (links, text, email).
+  PlannerShare:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: PlannerShare
+        excludes: ["*.entitlements"]
+      - Shared
+    dependencies:
+      - package: PlannerKit
+    info:
+      path: PlannerShare/Info.plist
+      properties:
+        CFBundleDisplayName: Planner
+        PlannerKeychainGroup: $(AppIdentifierPrefix)com.sidebyrner.planner.shared
+        PlannerAppGroup: $(PLANNER_APP_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sidebyrner.planner.share
+        CODE_SIGN_ENTITLEMENTS: PlannerShare/PlannerShare.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: YES

@@ -17,11 +17,11 @@ enum PlannerIntentError: Error, CustomLocalizedStringResourceConvertible {
 
 enum IntentClient {
     static func api() throws -> PlannerAPI {
-        guard let raw = SharedCredentials.serverURL,
-              let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)), url.host() != nil,
-              let token = SharedCredentials.token, !token.isEmpty
-        else { throw PlannerIntentError.notSetUp }
-        return PlannerAPI(baseURL: url, token: token)
+        do {
+            return try PlannerConnection.api()
+        } catch {
+            throw PlannerIntentError.notSetUp
+        }
     }
 
     static func openTasks() async throws -> [PlannerTask] {
@@ -105,7 +105,7 @@ struct WhatsNextIntent: AppIntent {
 
 struct PlanDayIntent: AppIntent {
     static var title: LocalizedStringResource = "Plan My Day"
-    static var description = IntentDescription("Books time today for open tasks, the same way Plan does in the app, and tells you what it booked.")
+    static var description = IntentDescription("Finds time today for open tasks, the same way Plan does in the app, and books it once you say yes.")
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let api = try IntentClient.api()
@@ -116,9 +116,15 @@ struct PlanDayIntent: AppIntent {
             let more = proposal.blocks.first.map { " The next free slot I found is \(Format.relative($0.startAt))." } ?? ""
             return .result(dialog: "There's no free time left today for your open tasks.\(more)")
         }
-        _ = try await api.applySchedule(today.map(BlockBooking.init))
         let names = today.map { "“\($0.title)” at \(Format.time($0.startAt))" }
-        return .result(dialog: "Booked \(today.count == 1 ? "one block" : "\(today.count) blocks"): \(IntentClient.list(names)).")
+        // Nothing is booked until you agree to what was found.
+        try await requestConfirmation(
+            result: .result(dialog: "I can book \(today.count == 1 ? "one block" : "\(today.count) blocks"): \(IntentClient.list(names)). Book them?"),
+            confirmationActionName: .set
+        )
+        _ = try await api.applySchedule(today.map(BlockBooking.init))
+        SharedStore.reloadWidgets()
+        return .result(dialog: "Booked \(today.count == 1 ? "it" : "them").")
     }
 }
 
@@ -218,6 +224,12 @@ struct PlannerShortcuts: AppShortcutsProvider {
             phrases: ["Mark a task done in \(.applicationName)", "Complete a task in \(.applicationName)"],
             shortTitle: "Complete Task",
             systemImageName: "checkmark.circle"
+        )
+        AppShortcut(
+            intent: CompleteCurrentBlockIntent(),
+            phrases: ["I'm done in \(.applicationName)", "Finish my block in \(.applicationName)"],
+            shortTitle: "Done with Block",
+            systemImageName: "checkmark.circle.fill"
         )
         AppShortcut(
             intent: WaitingOnIntent(),
