@@ -160,7 +160,7 @@ export class Inbox {
       if (!who) continue;
       const last = messages[messages.length - 1];
       const labels = new Set(messages.flatMap((m) => m.labelIds ?? []));
-      const captureLabel = gmail.knownLabelId;
+      const captureLabel = gmail.knownLabel(this.planner.getSettings().gmailLabel);
       const thread: InboxThread = {
         id: String(t.id),
         subject: header(messages[0], 'Subject'),
@@ -252,7 +252,7 @@ export class Inbox {
     const gmail = this.client();
     if (!gmail.canReply) throw new UserError('Reconnect Gmail to star emails from here.');
     if (flagged) await gmail.modifyThread(id, [], ['STARRED']);
-    else await gmail.modifyThread(id, ['STARRED', ...(gmail.knownLabelId ? [gmail.knownLabelId] : [])]);
+    else await this.planner.unflagThread(id, { keep: false });
     this.clearCache();
   }
 
@@ -327,39 +327,78 @@ export class Inbox {
   }
 
   /**
-   * Starred threads and threads with the capture label become tasks, once each: a thread that
-   * already has an open task is skipped. Finishing the task takes the star and label off again
-   * (Planner.updateTask), so starring it later makes a new one.
-   *
-   * The first check only notes what is flagged already, so years of old stars don't all turn
-   * into tasks at once; those count again once they've been unstarred and starred anew.
+   * Starred threads and threads with the capture label become tasks, once each (a thread with an
+   * open task is skipped). The first run brings in everything already flagged, of any age, as
+   * tasks in the "Starred email" holding project (never booked until triaged). After that,
+   * Gmail's history says exactly which threads were starred or labelled since the last look, so
+   * an email of any age counts the moment it's flagged. Finishing or dropping the task takes the
+   * flag off and files the email under the keep label (Planner.unflagEmail).
    */
   async captureFlagged(): Promise<Task[]> {
     const gmail = this.gmail;
     if (!gmail?.canReply) return [];
     const { gmailCapture, gmailLabel } = this.planner.getSettings();
     const parts: string[] = [];
-    if (gmailCapture.starred) parts.push('is:starred');
+    const watch: string[] = [];
+    if (gmailCapture.starred) {
+      parts.push('is:starred');
+      watch.push('STARRED');
+    }
     if (gmailCapture.label && gmailLabel) {
-      await gmail.labelId(gmailLabel); // make sure it exists, so it can be picked in Gmail
+      watch.push(await gmail.labelId(gmailLabel)); // made if missing, so it can be picked in Gmail
       parts.push(`label:${gmailLabel.trim().toLowerCase().replace(/[\s/]+/g, '-')}`);
     }
     if (!parts.length) return [];
-    const ids = await gmail.listThreadIds(`(${parts.join(' OR ')}) newer_than:90d`, 50);
+    const query = `(${parts.join(' OR ')})`;
     const store = this.planner.store;
-    const before = store.getValue<string[]>('gmail_capture_before');
-    if (!before) {
-      store.setValue('gmail_capture_before', ids);
-      return [];
-    }
-    // Old stars that have since come off can be captured if they're starred again.
-    const stillOld = before.filter((id) => ids.includes(id));
-    if (stillOld.length !== before.length) store.setValue('gmail_capture_before', stillOld);
     const made: Task[] = [];
-    for (const id of ids) {
-      if (stillOld.includes(id) || this.taskForThread(id)) continue;
-      made.push(await this.makeTask(id, 'task'));
+
+    if (!store.getValue<string>('gmail_capture_imported')) {
+      const start = await gmail.historyId();
+      const backlog = this.planner.starredBacklog();
+      for (const id of await gmail.allThreadIds(query, 2000)) {
+        if (!this.taskForThread(id)) made.push(await this.makeTask(id, 'task', { projectId: backlog.id }));
+      }
+      store.setValue('gmail_history_id', start);
+      store.setValue('gmail_capture_imported', new Date().toISOString());
+      store.setValue('gmail_capture_before', null); // from the earlier "leave old stars alone" version
+      return made;
+    }
+
+    const since = store.getValue<string>('gmail_history_id');
+    const changes = since ? await gmail.labelsAddedSince(since, watch) : null;
+    let candidates: string[];
+    if (changes) {
+      candidates = changes.threadIds;
+      store.setValue('gmail_history_id', changes.historyId);
+    } else {
+      // Too long since the last look for Gmail's history: start again from now, and catch up
+      // on anything flagged in the last week.
+      store.setValue('gmail_history_id', await gmail.historyId());
+      candidates = await gmail.listThreadIds(`${query} newer_than:7d`, 100);
+    }
+    for (const id of candidates) {
+      if (this.taskForThread(id)) continue;
+      // Starred and unstarred again since the last look: nothing to do.
+      const t = await gmail.getThread(id, 'metadata');
+      const labels = new Set((t.messages ?? []).flatMap((m: any) => m.labelIds ?? []));
+      if (watch.some((l) => labels.has(l))) made.push(await this.makeTask(id, 'task'));
     }
     return made;
+  }
+
+  /**
+   * Done with an email for now but it's worth keeping: the star comes off, it's filed under the
+   * keep label, and any open task for it is removed. It stays in the inbox.
+   */
+  async keep(id: string): Promise<{ threadId: string; removedTasks: number }> {
+    const gmail = this.client();
+    if (!gmail.canReply) throw new UserError('Reconnect Gmail to file emails from here.');
+    const open = this.planner.listTasks({ externalRef: id }).filter((t) => t.source === 'gmail' && t.status !== 'done');
+    // Deleting the task takes the star off and files the email.
+    for (const t of open) await this.planner.deleteTask(t.id);
+    if (!open.length) await this.planner.unflagThread(id);
+    this.clearCache();
+    return { threadId: id, removedTasks: open.length };
   }
 }

@@ -238,6 +238,8 @@ export function TaskDialog(props: {
   projects: Project[];
   /** A task made from an email: show the thread. */
   onOpenEmail?: (threadId: string) => void;
+  /** Worth keeping, not a task: unstar, file under the keep label, remove the task. */
+  onKeepEmail?: (threadId: string) => Promise<void>;
   /** Other open tasks, for "after". */
   tasks: Task[];
   onSave: (patch: Partial<Task>) => Promise<void>;
@@ -457,6 +459,17 @@ export function TaskDialog(props: {
             <a className="btn" href={`https://mail.google.com/mail/#all/${task.externalRef}`} target="_blank" rel="noreferrer">
               Open in Gmail
             </a>
+            {props.onKeepEmail && task.status !== 'done' && (
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                title="Nothing to do, but worth keeping: unstar it, file it under your keep label, and remove this task"
+                onClick={() => run(() => props.onKeepEmail!(task.externalRef!))}
+              >
+                Keep email, no task
+              </button>
+            )}
           </div>
         )}
         {error && <p className="form-error">{error}</p>}
@@ -1129,8 +1142,14 @@ export function SettingsDialog(props: {
                 Emails with the label
                 <input className="label-name" value={s.gmailLabel} aria-label="Gmail label" onChange={(e) => setS({ ...s, gmailLabel: e.target.value })} />
               </label>
+              <label>
+                When a task from an email is done or dropped, file the email under
+                <input className="label-name" value={s.gmailKeepLabel} placeholder="(don't)" aria-label="Keep label" onChange={(e) => setS({ ...s, gmailKeepLabel: e.target.value })} />
+              </label>
               <p className="hint">
-                Checked every two minutes. The email stays in your inbox; finishing the task takes the star and label off again.
+                Checked every two minutes. Emails already starred came in as tasks in the “Starred email” project, which isn't put
+                on the calendar until each is triaged. The email stays in your inbox; finishing or dropping its task takes the star
+                off and files it under that label.
               </p>
             </fieldset>
             <div className="row-btns">

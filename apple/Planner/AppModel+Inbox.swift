@@ -129,6 +129,20 @@ extension AppModel {
         }
     }
 
+    /// Nothing to do but worth keeping: unstar, file under the keep label, remove its task.
+    @discardableResult
+    func keep(threadId: String) async -> Bool {
+        guard let api = engine?.api else { return false }
+        do {
+            try await api.keep(threadId: threadId)
+            await sync()
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
+    }
+
     /// The person whose inbox thread this is, if it's in the loaded inbox.
     func person(withThread threadId: String) -> InboxPerson? {
         inbox.people.first { $0.threads.contains { $0.id == threadId } }

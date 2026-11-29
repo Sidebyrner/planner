@@ -199,6 +199,11 @@ export interface Settings {
   /** The Gmail label that sends an email to Planner. Made in Gmail if it doesn't exist. */
   gmailLabel: string;
   /**
+   * When Planner takes a star off (the task is done, or dropped in triage), the email is filed
+   * under this label, so emails that were worth starring stay easy to find. Empty = don't.
+   */
+  gmailKeepLabel: string;
+  /**
    * Task blocks still unmarked this many hours after they end count as missed, and
    * their work is booked again automatically. 0 = off: they wait for you to review.
    */

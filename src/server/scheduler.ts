@@ -9,6 +9,11 @@ export const QUICK_TASK_MIN = 15;
 /** A batch block never grows past this, so it stays a sitting rather than an afternoon. */
 const MAX_BATCH_MIN = 60;
 
+/** Strict about its own hours, and has none: nothing in it is ever booked. */
+export function isHoldingArea(p: Pick<Project, 'windowStrict' | 'windows' | 'hostMatch'>): boolean {
+  return p.windowStrict && p.windows.length === 0 && !p.hostMatch?.trim();
+}
+
 export function batchTitle(count: number): string {
   return `Quick: ${count} tasks`;
 }
@@ -284,9 +289,13 @@ export function proposeSchedule(input: {
   const maxBlock = Math.max(MIN_BLOCK_MIN, settings.maxBlockMin);
   const projects = new Map((input.projects ?? []).map((p) => [p.id, p]));
 
+  // A project that keeps to its own hours but has none is a holding area (the starred-email
+  // backlog): its tasks wait there until they're moved out, and Plan never books them.
+  const held = new Set((input.projects ?? []).filter(isHoldingArea).map((p) => p.id));
   const items = input.tasks
     // A repeating task waiting for its lead time isn't up yet.
     .filter((t) => t.status === 'todo' && !(t.showFrom && Date.parse(t.showFrom) > now))
+    .filter((t) => !t.projectId || !held.has(t.projectId))
     .filter((t) => !input.taskIds || input.taskIds.includes(t.id))
     .map((t) => ({ task: t, remaining: remainingMinutes(t, events, now) }))
     .filter((q) => q.remaining > 0);

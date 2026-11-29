@@ -292,3 +292,14 @@ describe('task rules', () => {
     expect(r.warnings?.[0]).toMatch(/over your 2 h a day/);
   });
 });
+
+describe('holding areas', () => {
+  it('never books tasks in a strict project with no hours, and does not list them as not fitting', () => {
+    const backlog = project({ name: 'Starred email', windowStrict: true, windows: [] });
+    const held = task({ projectId: backlog.id });
+    const normal = task({});
+    const r = proposeSchedule({ tasks: [held, normal], events: [], settings, now, projects: [backlog] });
+    expect(r.blocks.map((b) => b.taskId)).toEqual([normal.id]);
+    expect(r.unscheduled).toEqual([]);
+  });
+});

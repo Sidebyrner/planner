@@ -394,6 +394,10 @@ export function App() {
             setFocusThread(threadId);
             setView('inbox');
           }}
+          onKeepEmail={async (threadId) => {
+            await actStrict(() => api('POST', `/inbox/threads/${threadId}/keep`));
+            setTaskOpen(null);
+          }}
           onClose={() => setTaskOpen(null)}
           onSave={async (patch) => {
             await actStrict(() => api('PATCH', `/tasks/${taskOpen.id}`, patch));
