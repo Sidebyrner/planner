@@ -624,6 +624,27 @@ button.block,
   cursor: pointer;
 }
 
+.block-resize {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 7px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.block-resize:hover {
+  background: linear-gradient(transparent 3px, rgb(0 0 0 / 0.25) 3px, rgb(0 0 0 / 0.25) 5px, transparent 5px);
+}
+
+.cal-zone {
+  grid-column: 1 / -1;
+  padding: 2px 8px 4px;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
 .block.has-check {
   padding-left: 26px;
 }

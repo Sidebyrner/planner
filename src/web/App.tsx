@@ -4,7 +4,7 @@ import { Calendar } from './Calendar';
 import { EventDialog, ProjectsDialog, SettingsDialog, TaskDialog, type EventDraft } from './Dialogs';
 import { projectMap } from './projects';
 import { Tasks } from './Tasks';
-import { addDays, api, ApiError, fmtDay, fmtDuration, fmtMonth, fmtTime, fmtWhen, startOfDay, startOfWeek } from './util';
+import { addDays, api, ApiError, fmtDay, fmtDuration, fmtMonth, fmtTime, fmtWhen, sameMonth, setZone, startOfDay, startOfWeek } from './util';
 
 function useDayCount(): number {
   const read = () => (window.innerWidth < 760 ? 1 : window.innerWidth < 1180 ? 3 : 7);
@@ -113,7 +113,10 @@ export function App() {
     await reload();
   };
 
-  const start = useMemo(() => (days === 7 ? startOfWeek(anchor) : anchor), [days, anchor]);
+  // Dates are shown in Planner's timezone; set it before anything below is worked out.
+  if (state) setZone(state.settings.timezone);
+  const zone = state?.settings.timezone;
+  const start = useMemo(() => (days === 7 ? startOfWeek(anchor) : startOfDay(anchor)), [days, anchor, zone]);
   const projects = useMemo(() => projectMap(state?.projects ?? []), [state?.projects]);
   const show = (date: string | Date) => {
     setAnchor(startOfDay(new Date(date)));
@@ -166,7 +169,7 @@ export function App() {
   if (!state) return <p className="loading">Loading your week…</p>;
 
   const end = addDays(start, days - 1);
-  const rangeLabel = days === 1 ? fmtDay(start) : start.getMonth() === end.getMonth() ? fmtMonth(start) : `${fmtDay(start)} to ${fmtDay(end)}`;
+  const rangeLabel = days === 1 ? fmtDay(start) : sameMonth(start, end) ? fmtMonth(start) : `${fmtDay(start)} to ${fmtDay(end)}`;
   const lateCount = proposal?.blocks.filter((b) => b.late).length ?? 0;
 
   return (
@@ -283,6 +286,9 @@ export function App() {
             onHoverTask={setLitTaskId}
             onOpenEvent={setEventOpen}
             onToggleBlockDone={(e) => act(() => markBlock(e.id, e.outcome === 'done' ? 'clear' : 'done'))}
+            onResizeEvent={(id, at, minutes) =>
+              act(() => api('PATCH', `/events/${id}`, { startAt: at.toISOString(), endAt: new Date(at.getTime() + minutes * 60_000).toISOString() }))
+            }
             onNewEvent={(at) =>
               setEventOpen({ title: '', notes: '', startAt: at.toISOString(), endAt: new Date(at.getTime() + 3600_000).toISOString(), taskId: null, source: 'local', allDay: false })
             }

@@ -42,8 +42,20 @@ struct InboxView: View {
                 ReconnectRow()
             }
             if people.isEmpty {
-                Text(model.inbox.loading ? "Loading your inbox…" : query.isEmpty ? "No email in the last 30 days." : "No one matches.")
-                    .foregroundStyle(.secondary)
+                Group {
+                    if model.inbox.loading {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Loading your inbox…").foregroundStyle(.secondary)
+                        }
+                    } else if query.isEmpty {
+                        ContentUnavailableView("Inbox clear", systemImage: "tray", description: Text("No email in your Primary inbox from the last 30 days."))
+                    } else {
+                        ContentUnavailableView.search(text: query)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .listRowBackground(Color.clear)
             }
             if !waiting.isEmpty {
                 Section("Waiting on") { ForEach(waiting) { row($0) } }

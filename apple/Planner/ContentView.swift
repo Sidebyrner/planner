@@ -6,6 +6,8 @@ struct ContentView: View {
     @Environment(Router.self) private var router
     #if os(iOS)
     @State private var keyboardUp = false
+    /// Regular on iPad (full screen or a wide split): sidebar plus calendar, like the Mac.
+    @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
 
     var body: some View {
@@ -22,6 +24,16 @@ struct ContentView: View {
         .routerSheets()
         // Held back while a routine or add sheet is open: presenting it would close that sheet.
         // Routines show their errors inline instead.
+        .confirmationDialog(
+            model.taskToDelete.map { "Delete “\($0.title)”?" } ?? "",
+            isPresented: Binding(get: { model.taskToDelete != nil }, set: { if !$0 { model.taskToDelete = nil } }),
+            titleVisibility: .visible,
+            presenting: model.taskToDelete
+        ) { task in
+            Button("Delete Task", role: .destructive) { Task { await model.delete(task) } }
+        } message: { _ in
+            Text("Its booked time comes off the calendar too. This can't be undone.")
+        }
         .alert("Planner", isPresented: Binding(get: { model.actionError != nil && router.sheet == nil }, set: { if !$0 { model.actionError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -39,6 +51,31 @@ struct ContentView: View {
             CalendarView().syncBanner()
         }
         #else
+        if sizeClass == .regular {
+            NavigationSplitView {
+                SidebarView()
+                    .navigationSplitViewColumnWidth(min: 320, ideal: 380)
+            } detail: {
+                NavigationStack {
+                    CalendarView()
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button { router.open(.addTray) } label: { Label("Add", systemImage: "plus") }
+                            }
+                        }
+                        .syncBanner()
+                }
+            }
+            .onAppear { router.splitLayout = true }
+        } else {
+            tabs.onAppear { router.splitLayout = false }
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    @ViewBuilder
+    private var tabs: some View {
         @Bindable var router = router
         // The system tab bar can't make one tab stand out, so the tabs keep their state in a
         // TabView with its bar hidden and our own bar sits along the bottom.
@@ -73,8 +110,8 @@ struct ContentView: View {
             // Settings left the tab bar; `-PlannerTab settings` still opens it.
             if UserDefaults.standard.string(forKey: "PlannerTab") == "settings" { router.open(.settings) }
         }
-        #endif
     }
+    #endif
 }
 
 #if os(iOS)
@@ -171,6 +208,9 @@ struct PlannerTabBar: View {
         }
         .buttonStyle(.pressable(scale: 0.88))
         .accessibilityLabel(place.title)
+        // The bar keeps a fixed size; with large text, press and hold shows the name big
+        // (the Large Content Viewer, as in Apple's own tab bars).
+        .accessibilityShowsLargeContentViewer { Label(place.title, systemImage: place.symbol) }
         .accessibilityValue(badge > 0 ? "\(badge) unread" : "")
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint(on ? "Back to the first page" : "")
@@ -193,14 +233,14 @@ struct PlannerTabBar: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.pressable(scale: 0.9))
+        .accessibilityShowsLargeContentViewer { Label("Today", systemImage: "sun.max.fill") }
         .accessibilityLabel("Today")
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 }
 #endif
 
-#if os(macOS)
-/// The Mac sidebar: Today, the task list, projects or routines, with the calendar beside it.
+/// The Mac and iPad sidebar: Today, the task list, projects or routines, with the calendar beside it.
 struct SidebarView: View {
     @Environment(Router.self) private var router
 
@@ -216,8 +256,13 @@ struct SidebarView: View {
             .padding(.vertical, 8)
             Group {
                 switch router.place {
+                #if os(macOS)
                 case .today, .calendar: TodayView()
                 case .tasks: TaskListView()
+                #else
+                case .today, .calendar: NavigationStack { TodayView() }
+                case .tasks: NavigationStack { TaskListView() }
+                #endif
                 // Their own stacks, so a project or conversation opens in the sidebar with the
                 // calendar still beside it.
                 case .projects: NavigationStack { ProjectsHomeView() }
@@ -234,9 +279,11 @@ struct SidebarView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
     }
 }
-#endif
 
 /// A compact pill above the tab bar when the last sync failed or the server put a block back.
 struct SyncBanner: View {

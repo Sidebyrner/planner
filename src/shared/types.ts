@@ -291,3 +291,9 @@ export interface AppState {
   google: GoogleStatus;
   gmail: GmailStatus;
 }
+
+/** The working-hour ranges in force: per-day workHours when set, else the one weekly range. */
+export function workRanges(settings: Pick<Settings, 'workHours' | 'workDays' | 'workStart' | 'workEnd'>): WorkRange[] {
+  if (settings.workHours?.length) return settings.workHours;
+  return [{ days: settings.workDays, start: settings.workStart, end: settings.workEnd }];
+}

@@ -3,32 +3,20 @@ import SwiftUI
 
 @main
 struct PlannerApp: App {
+    static let mainWindowID = "main"
+
     @State private var model = AppModel()
-    @State private var router = Router()
-    @Environment(\.scenePhase) private var scenePhase
+    #if os(macOS)
+    /// For Settings, which isn't one of the planner windows.
+    @State private var settingsRouter = Router()
+    #endif
 
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        WindowGroup(id: Self.mainWindowID) {
+            PlannerWindow()
                 .environment(model)
-                .environment(router)
-                // Sync on launch, when the app comes back to the front, and every
-                // five minutes while it stays there.
-                .task(id: scenePhase) {
-                    guard scenePhase == .active else { return }
-                    await model.start()
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(300))
-                        if Task.isCancelled { break }
-                        await model.sync()
-                    }
-                }
-                .onAppear { NotificationHandler.shared.attach(model: model, router: router) }
-                .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in
-                    model.calendarChanged()
-                }
         }
-        .commands { PlannerCommands(router: router, model: model) }
+        .commands { PlannerCommands(model: model) }
         #if os(macOS)
         .defaultSize(width: 1180, height: 760)
         #endif
@@ -39,27 +27,84 @@ struct PlannerApp: App {
                 SettingsView()
             }
             .environment(model)
-            .environment(router)
+            .environment(settingsRouter)
             .frame(width: 520, height: 640)
         }
+
+        MenuBarExtra("Planner", systemImage: "checklist") {
+            MenuBarView()
+                .environment(model)
+        }
+        .menuBarExtraStyle(.window)
+
+        Window("Quick Add", id: "capture") {
+            QuickCaptureWindow()
+                .environment(model)
+        }
+        .windowResizability(.contentSize)
+        .windowStyle(.hiddenTitleBar)
+        .defaultPosition(.top)
         #endif
+    }
+}
+
+/// One Planner window. Each has its own router, so what's open in one (a section, a sheet)
+/// doesn't change the others.
+struct PlannerWindow: View {
+    @Environment(AppModel.self) private var model
+    @State private var router = Router()
+    @Environment(\.scenePhase) private var scenePhase
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
+
+    var body: some View {
+        ContentView()
+            .environment(router)
+            .focusedSceneValue(\.router, router)
+            // Sync on launch, when the app comes back to the front, and every five minutes
+            // while it stays there. Several windows share one sync (see AppModel.syncIfStale).
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                await model.start()
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(300))
+                    if Task.isCancelled { break }
+                    await model.syncIfStale(olderThan: 240)
+                }
+            }
+            .onAppear {
+                NotificationHandler.shared.attach(model: model, router: router)
+                #if os(macOS)
+                ServicesProvider.register(model: model)
+                let open = openWindow
+                GlobalHotKey.shared.register {
+                    NSApp.activate(ignoringOtherApps: true)
+                    open(id: "capture")
+                }
+                #endif
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in
+                model.calendarChanged()
+            }
     }
 }
 
 /// Menu-bar commands (Mac) and keyboard shortcuts (Mac and iPad) for adding and the routines.
 struct PlannerCommands: Commands {
-    let router: Router
     let model: AppModel
+    /// The front window's router; nil when no Planner window is focused (the commands do nothing).
+    @FocusedValue(\.router) private var router
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Task") { router.open(.newTask) }
+            Button("New Task") { router?.open(.newTask) }
                 .keyboardShortcut("n")
-            Button("New Event") { router.open(.newEvent()) }
+            Button("New Event") { router?.open(.newEvent()) }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
-            Button("Block Time") { router.open(.blockTime()) }
+            Button("Block Time") { router?.open(.blockTime()) }
                 .keyboardShortcut("b", modifiers: [.command, .option])
-            Button("Add by Voice") { router.open(.voice) }
+            Button("Add by Voice") { router?.open(.voice) }
                 .keyboardShortcut("v", modifiers: [.command, .option])
             Divider()
             Button("Sync Now") { Task { await model.sync() } }
@@ -68,7 +113,7 @@ struct PlannerCommands: Commands {
         #if os(macOS)
         CommandGroup(before: .sidebar) {
             ForEach(Array(Router.Place.sidebar.enumerated()), id: \.element) { i, place in
-                Button(place.title) { router.go(place) }
+                Button(place.title) { router?.go(place) }
                     .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
             }
             Divider()
@@ -76,9 +121,21 @@ struct PlannerCommands: Commands {
         #endif
         CommandMenu("Routines") {
             ForEach(Array(Router.Flow.allCases.enumerated()), id: \.element) { i, flow in
-                Button(flow.title) { router.open(.flow(flow)) }
+                Button(flow.title) { router?.open(.flow(flow)) }
                     .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: [.command, .option])
             }
         }
+    }
+}
+
+/// The router of the window in front, so menu commands act on that window only.
+struct FocusedRouterKey: FocusedValueKey {
+    typealias Value = Router
+}
+
+extension FocusedValues {
+    var router: Router? {
+        get { self[FocusedRouterKey.self] }
+        set { self[FocusedRouterKey.self] = newValue }
     }
 }

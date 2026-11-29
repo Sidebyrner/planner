@@ -1,7 +1,7 @@
 import PlannerKit
 import SwiftUI
 
-/// Week grid on the Mac, one day at a time on the iPhone. Proposed blocks are dashed;
+/// Day, week (Mac and iPad), month and agenda views. Proposed blocks are dashed;
 /// everything Planner owns is coloured by project. Tick a task block to mark it done (and finish
 /// its task); right-click or long-press it for Missed and the rest. On the Mac, drag a Planner block to move it.
 struct CalendarView: View {
@@ -11,12 +11,21 @@ struct CalendarView: View {
     @State private var selectedProposal: ProposedBlock?
     @State private var selectedEvent: CalEvent?
     @State private var planning = false
-
-    #if os(macOS)
-    private let dayCount = 7
+    @AppStorage("calendarMode") private var storedMode: CalendarMode = Self.defaultMode
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private static let defaultMode = CalendarMode.day
+    /// Seven columns only fit a regular width (iPad, not iPhone).
+    private var modes: [CalendarMode] { sizeClass == .regular ? CalendarMode.allCases : [.day, .month, .agenda] }
     #else
-    private let dayCount = 1
+    private static let defaultMode = CalendarMode.week
+    private var modes: [CalendarMode] { CalendarMode.allCases }
     #endif
+
+    private var mode: CalendarMode { modes.contains(storedMode) ? storedMode : .day }
+    private var dayCount: Int { mode == .week ? 7 : 1 }
+    /// How many days the agenda lists.
+    private let agendaDays = 14
 
     private var calendar: Calendar {
         var calendar = Calendar.current
@@ -32,6 +41,8 @@ struct CalendarView: View {
     }
 
     private var title: String {
+        if mode == .month { return anchor.formatted(.dateTime.month(.wide).year()) }
+        if mode == .agenda { return "From \(calendar.startOfDay(for: anchor).formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))" }
         guard let first = days.first, let last = days.last else { return "Calendar" }
         if dayCount == 1 { return first.formatted(.dateTime.weekday(.wide).day().month(.wide)) }
         return "\(first.formatted(.dateTime.day().month(.abbreviated))) – \(last.formatted(.dateTime.day().month(.abbreviated).year()))"
@@ -47,6 +58,27 @@ struct CalendarView: View {
             if let proposal = model.proposal {
                 ProposalBar(proposal: proposal)
             }
+            switch mode {
+            case .month:
+                MonthGrid(month: anchor, calendar: calendar) { day in
+                    anchor = day
+                    storedMode = .day
+                }
+            case .agenda:
+                AgendaList(
+                    start: calendar.startOfDay(for: anchor), days: agendaDays, calendar: calendar,
+                    onTapEvent: { selectedEvent = $0 },
+                    onMark: { event, outcome, finish in Task { await model.mark(event, outcome, finish: finish) } }
+                )
+            case .day, .week:
+            if mode == .day && dayIsEmpty {
+                Label("Nothing booked. \(Self.createHint)", systemImage: "calendar.badge.plus")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
+            }
             ScheduleGrid(
                 days: days,
                 events: model.state?.events ?? [],
@@ -57,11 +89,38 @@ struct CalendarView: View {
                 onTapProposed: { selectedProposal = $0 },
                 onTapEvent: { selectedEvent = $0 },
                 onMark: { event, outcome, finish in Task { await model.mark(event, outcome, finish: finish) } },
-                onMove: { event, start in Task { await model.move(event, to: start) } }
+                onMove: { event, start in Task { await model.move(event, to: start) } },
+                onResize: { event, end in Task { await model.setEnd(event, end) } },
+                onCreate: { start, minutes in router.open(.newEvent(start: start, minutes: minutes)) },
+                onDropText: { items, start in Task { await model.addDropped(items, at: start) } }
             )
+            #if os(iOS)
+            // Flick sideways for the next or previous day. Only quick flicks, so a slow
+            // long-press drag of a block never changes the day under it.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 40).onEnded { value in
+                    let dx = value.predictedEndTranslation.width
+                    guard abs(dx) > 220, abs(value.translation.width) > 2 * abs(value.translation.height) else { return }
+                    withAnimation(.snappy) { move(dx < 0 ? 1 : -1) }
+                }
+            )
+            #endif
+            }
         }
         .navigationTitle(title)
         .toolbar {
+            ToolbarItem {
+                Picker("View", selection: $storedMode) {
+                    ForEach(modes) { Label($0.title, systemImage: $0.symbol).tag($0) }
+                }
+                #if os(macOS)
+                .pickerStyle(.segmented)
+                .labelStyle(.titleOnly)
+                #else
+                .pickerStyle(.menu)
+                #endif
+                .help("Day, week, month or agenda")
+            }
             ToolbarItemGroup {
                 Button { move(-1) } label: { Label("Previous", systemImage: "chevron.left") }
                     .keyboardShortcut(.leftArrow, modifiers: .command)
@@ -108,8 +167,24 @@ struct CalendarView: View {
         }
     }
 
+    #if os(macOS)
+    private static let createHint = "Drag on the grid to add an event, or Plan to book your tasks."
+    #else
+    private static let createHint = "Press and hold on the grid to add an event, or Plan to book your tasks."
+    #endif
+
+    private var dayIsEmpty: Bool {
+        guard let day = days.first, let end = calendar.date(byAdding: .day, value: 1, to: day) else { return false }
+        return !(model.state?.events ?? []).contains { $0.startAt < end && $0.endAt > day }
+            && !(model.proposal?.blocks ?? []).contains { $0.startAt < end && $0.endAt > day }
+    }
+
     private func move(_ direction: Int) {
-        anchor = calendar.date(byAdding: .day, value: direction * dayCount, to: anchor) ?? anchor
+        switch mode {
+        case .month: anchor = calendar.date(byAdding: .month, value: direction, to: anchor) ?? anchor
+        case .agenda: anchor = calendar.date(byAdding: .day, value: direction * agendaDays, to: anchor) ?? anchor
+        case .day, .week: anchor = calendar.date(byAdding: .day, value: direction * dayCount, to: anchor) ?? anchor
+        }
     }
 }
 
@@ -183,9 +258,9 @@ struct EventDetailView: View {
                         }
                     } footer: {
                         #if os(macOS)
-                        Text("Drag it on the grid, or in Apple Calendar's Planner calendar, to move it.")
+                        Text("Drag it on the grid to move it, or drag its bottom edge to change the length.")
                         #else
-                        Text("To move it, drag it in Apple Calendar's Planner calendar.")
+                        Text("Press and hold it on the calendar, then drag to move it. Drag its bottom edge to change the length.")
                         #endif
                     }
                 }
@@ -287,9 +362,16 @@ struct ScheduleGrid: View {
     /// (block, outcome or nil to un-mark, finish its tasks)
     var onMark: (CalEvent, BlockOutcome?, Bool) -> Void = { _, _, _ in }
     var onMove: (CalEvent, Date) -> Void = { _, _ in }
+    /// (event, new end) after dragging its bottom edge.
+    var onResize: (CalEvent, Date) -> Void = { _, _ in }
+    /// (start, minutes) after dragging out a new event on empty space.
+    var onCreate: (Date, Int) -> Void = { _, _ in }
+    /// Text or links dragged in from another app, dropped at a time: tasks booked there.
+    var onDropText: ([String], Date) -> Void = { _, _ in }
 
-    private let hourHeight: CGFloat = 52
-    private let gutter: CGFloat = 52
+    /// Grow with the text size, so larger labels still fit inside an hour.
+    @ScaledMetric(relativeTo: .caption) private var hourHeight: CGFloat = 52
+    @ScaledMetric(relativeTo: .caption2) private var gutter: CGFloat = 52
 
     var body: some View {
         VStack(spacing: 0) {
@@ -310,6 +392,9 @@ struct ScheduleGrid: View {
                                 onTapProposed: onTapProposed,
                                 onTapEvent: onTapEvent,
                                 onMark: onMark,
+                                onResize: onResize,
+                                onCreate: onCreate,
+                                onDropText: onDropText,
                                 onDrop: { event, dayOffset, minutes in
                                     let target = Calendar.current.date(byAdding: .day, value: dayOffset, to: event.startAt) ?? event.startAt
                                     onMove(event, target.addingTimeInterval(Double(minutes) * 60))
@@ -449,12 +534,19 @@ private struct DayColumn: View {
     var onTapProposed: (ProposedBlock) -> Void
     var onTapEvent: (CalEvent) -> Void
     var onMark: (CalEvent, BlockOutcome?, Bool) -> Void
+    var onResize: (CalEvent, Date) -> Void
+    var onCreate: (Date, Int) -> Void
+    var onDropText: ([String], Date) -> Void
     /// (event, days moved, minutes moved within the day)
     var onDrop: (CalEvent, Int, Int) -> Void
     let columnIndex: Int
     let columnCount: Int
 
     @State private var dragging: (id: String, offset: CGSize)?
+    /// A bottom edge being dragged: which item, and how many minutes added (or taken off).
+    @State private var resizing: (id: String, minutes: Int)?
+    /// A new event being dragged out on empty space, as minutes from midnight.
+    @State private var creating: (from: Int, to: Int)?
 
     var body: some View {
         GeometryReader { geo in
@@ -467,12 +559,33 @@ private struct DayColumn: View {
                             .overlay(alignment: .top) { Divider().opacity(0.6) }
                     }
                 }
+                .contentShape(Rectangle())
+                .gesture(createGesture)
+                .dropDestination(for: String.self) { items, location in
+                    let start = Calendar.current.date(byAdding: .minute, value: minutes(at: location.y), to: day) ?? day
+                    onDropText(items, start)
+                    return !items.isEmpty
+                }
+                .accessibilityHidden(true)
+                if let creating {
+                    let from = min(creating.from, creating.to), to = max(creating.from, creating.to)
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.accentColor.opacity(0.18))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 1.5))
+                        .overlay(alignment: .topLeading) {
+                            Text("New event · \(Format.duration(max(to - from, 15)))").font(.caption2.weight(.semibold)).padding(4)
+                        }
+                        .frame(width: max(geo.size.width - 4, 0), height: CGFloat(max(to - from, 15)) / 60 * hourHeight)
+                        .offset(x: 2, y: CGFloat(from) / 60 * hourHeight)
+                        .allowsHitTesting(false)
+                }
                 if Calendar.current.isDateInToday(day) { nowLine }
                 ForEach(items) { placed in
                     let width = (geo.size.width - 4) / CGFloat(placed.lanes)
                     let offset = dragging?.id == placed.id ? dragging!.offset : .zero
-                    let h = max(height(placed.item), 18)
-                    block(placed.item, columnWidth: geo.size.width, roomForCheck: h >= 24 && width >= 44)
+                    let extra = resizing?.id == placed.id ? CGFloat(resizing!.minutes) / 60 * hourHeight : 0
+                    let h = max(height(placed.item) + extra, 18)
+                    block(placed.item, columnWidth: geo.size.width, roomForCheck: h >= 24 && width >= 90)
                         .frame(width: max(width - 2, 0), height: h)
                         .offset(x: 2 + CGFloat(placed.lane) * width + offset.width, y: y(placed.item.start) + offset.height)
                         .zIndex(dragging?.id == placed.id ? 1 : 0)
@@ -496,6 +609,92 @@ private struct DayColumn: View {
 
     private func height(_ item: GridItemModel) -> CGFloat {
         CGFloat(item.end.timeIntervalSince(item.start) / 3600) * hourHeight
+    }
+
+    /// Minutes from midnight at height `y`, in 15-minute steps.
+    private func minutes(at y: CGFloat) -> Int {
+        min(max(Int((y / hourHeight * 60 / 15).rounded()) * 15, 0), 24 * 60)
+    }
+
+    private func finishCreating() {
+        guard let creating else { return }
+        self.creating = nil
+        let from = min(creating.from, creating.to), to = max(creating.from, creating.to)
+        let start = Calendar.current.date(byAdding: .minute, value: from, to: day) ?? day
+        // A press with no drag makes the usual one-hour event.
+        onCreate(start, to == from ? 60 : max(to - from, 15))
+    }
+
+    /// Drag on empty space (Mac) or press and hold then drag (iPhone) to make an event there.
+    private var createGesture: some Gesture {
+        #if os(macOS)
+        DragGesture(minimumDistance: 4)
+            .onChanged { value in creating = (minutes(at: value.startLocation.y), minutes(at: value.location.y)) }
+            .onEnded { _ in finishCreating() }
+        #else
+        LongPressGesture(minimumDuration: 0.4)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                if case .second(true, let drag?) = value {
+                    creating = (minutes(at: drag.startLocation.y), minutes(at: drag.location.y))
+                }
+            }
+            .onEnded { _ in finishCreating() }
+        #endif
+    }
+
+    /// Drag the bottom edge of a Planner event to change its length, in 15-minute steps.
+    private func resizeHandle(_ e: CalEvent, id: String) -> some View {
+        Color.clear
+            .frame(height: 8)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            #if os(macOS)
+            .onHover { inside in inside ? NSCursor.resizeUpDown.push() : NSCursor.pop() }
+            #endif
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { value in
+                        let length = Int(e.endAt.timeIntervalSince(e.startAt) / 60)
+                        let delta = Int((value.translation.height / hourHeight * 60 / 15).rounded()) * 15
+                        resizing = (id, max(delta, 15 - length))
+                    }
+                    .onEnded { _ in
+                        guard let r = resizing else { return }
+                        resizing = nil
+                        if r.minutes != 0 { onResize(e, e.endAt.addingTimeInterval(Double(r.minutes) * 60)) }
+                    }
+            )
+            .accessibilityHidden(true)
+    }
+
+    /// Mac: drag right away. iPhone: press and hold first, so scrolling still works.
+    private func moveGesture(_ e: CalEvent, columnWidth: CGFloat) -> some Gesture {
+        #if os(macOS)
+        DragGesture(minimumDistance: 4)
+            .onChanged { value in track(e, value.translation, columnWidth) }
+            .onEnded { value in drop(e, value.translation, columnWidth) }
+        #else
+        LongPressGesture(minimumDuration: 0.35)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                if case .second(true, let drag?) = value { track(e, drag.translation, columnWidth) }
+            }
+            .onEnded { value in
+                if case .second(true, let drag?) = value { drop(e, drag.translation, columnWidth) } else { dragging = nil }
+            }
+        #endif
+    }
+
+    private func track(_ e: CalEvent, _ translation: CGSize, _ columnWidth: CGFloat) {
+        let s = snapped(translation, columnWidth: columnWidth)
+        dragging = ("e:\(e.id)", CGSize(width: CGFloat(s.days) * columnWidth, height: CGFloat(s.minutes) / 60 * hourHeight))
+    }
+
+    private func drop(_ e: CalEvent, _ translation: CGSize, _ columnWidth: CGFloat) {
+        let s = snapped(translation, columnWidth: columnWidth)
+        dragging = nil
+        if s.days != 0 || s.minutes != 0 { onDrop(e, s.days, s.minutes) }
     }
 
     /// Whole days and 15-minute steps a drag of `translation` amounts to.
@@ -550,27 +749,16 @@ private struct DayColumn: View {
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { onTapEvent(e) }
                 .accessibilityActions { if checkable { markMenu(e) } }
-            #if os(macOS)
             if e.source == .local && !e.allDay {
-                view.gesture(
-                    DragGesture(minimumDistance: 4)
-                        .onChanged { value in
-                            let s = snapped(value.translation, columnWidth: columnWidth)
-                            dragging = ("e:\(e.id)", CGSize(width: CGFloat(s.days) * columnWidth, height: CGFloat(s.minutes) / 60 * hourHeight))
-                        }
-                        .onEnded { value in
-                            let s = snapped(value.translation, columnWidth: columnWidth)
-                            dragging = nil
-                            if s.days != 0 || s.minutes != 0 { onDrop(e, s.days, s.minutes) }
-                        }
-                )
-                .help("Drag to move")
+                view
+                    .overlay(alignment: .bottom) { if roomForCheck { resizeHandle(e, id: "e:\(e.id)") } }
+                    .gesture(moveGesture(e, columnWidth: columnWidth))
+                    #if os(macOS)
+                    .help("Drag to move, or drag the bottom edge to change the length")
+                    #endif
             } else {
                 view
             }
-            #else
-            view
-            #endif
         }
     }
 

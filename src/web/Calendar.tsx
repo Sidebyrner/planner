@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CalEvent, ProposedBlock, Settings } from '../shared/types';
+import { workRanges, type CalEvent, type ProposedBlock, type Settings } from '../shared/types';
 import { projectStyle, type ProjectMap } from './projects';
-import { addDays, DAY_MS, fmtTime, fmtWeekday, sameDay } from './util';
+import { addDays, atTime, browserZone, currentZone, dayOfMonth, fmtHour, fmtTime, fmtWeekday, isoWeekday, sameDay } from './util';
 
 const HOUR_H = 52;
 const SNAP = 15;
@@ -24,9 +24,9 @@ interface Placed {
 }
 
 /** Lay out one day's blocks side by side where they overlap. */
-function place(day: Date, events: CalEvent[], proposals: ProposedBlock[]): Placed[] {
+function place(day: Date, dayEnd: Date, events: CalEvent[], proposals: ProposedBlock[]): Placed[] {
   const d0 = day.getTime();
-  const d1 = d0 + DAY_MS;
+  const d1 = dayEnd.getTime();
   const items: Placed[] = [];
   const add = (startAt: string, endAt: string, rest: Partial<Placed> & { key: string }) => {
     const s = Math.max(Date.parse(startAt), d0);
@@ -80,6 +80,18 @@ interface Props {
   onDropProposal: (p: ProposedBlock) => void;
   /** Tick a task block off (finishing its tasks), or take the tick back. */
   onToggleBlockDone: (e: CalEvent) => void;
+  /** Make an event or block longer or shorter by dragging its bottom edge. */
+  onResizeEvent: (id: string, start: Date, minutes: number) => void;
+}
+
+/** Working hours on `day` as [start, end) instants, from per-day hours or the weekly range. */
+function workingSpans(settings: Settings, day: Date): [Date, Date][] {
+  const weekday = isoWeekday(day);
+  return workRanges(settings)
+    .filter((r) => r.days.includes(weekday))
+    .map((r) => [atTime(day, r.start), atTime(day, r.end)] as [Date, Date])
+    .filter(([a, b]) => b > a)
+    .sort((a, b) => a[0].getTime() - b[0].getTime());
 }
 
 export function Calendar(props: Props) {
@@ -87,14 +99,17 @@ export function Calendar(props: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(() => new Date());
   const [dropAt, setDropAt] = useState<{ day: number; top: number; height: number } | null>(null);
+  /** A bottom edge being dragged: which event, and its height so far. */
+  const [resizing, setResizing] = useState<{ id: string; height: number } | null>(null);
+  const resizingRef = useRef(false);
 
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 60_000);
     return () => clearInterval(t);
   }, []);
 
-  const workStartH = parseInt(settings.workStart, 10) + parseInt(settings.workStart.slice(3), 10) / 60;
-  const workEndH = parseInt(settings.workEnd, 10) + parseInt(settings.workEnd.slice(3), 10) / 60;
+  // Scroll to an hour before the earliest work starts on any day.
+  const workStartH = Math.min(...workRanges(settings).map((r) => parseInt(r.start, 10) + parseInt(r.start.slice(3), 10) / 60), 24) % 24;
 
   useLayoutEffect(() => {
     if (scroller.current) scroller.current.scrollTop = Math.max(0, (workStartH - 1) * HOUR_H - 14);
@@ -105,13 +120,14 @@ export function Calendar(props: Props) {
       Array.from({ length: days }, (_, i) => {
         const day = addDays(start, i);
         const t0 = day.getTime();
-        const t1 = t0 + DAY_MS;
+        const t1 = addDays(day, 1).getTime(); // 23 or 25 hours on DST days
         const inDay = (s: string, e: string) => Date.parse(e) > t0 && Date.parse(s) < t1;
         return {
           day,
           allDay: events.filter((e) => e.allDay && inDay(e.startAt, e.endAt)),
           placed: place(
             day,
+            new Date(t1),
             events.filter((e) => inDay(e.startAt, e.endAt)),
             proposals.filter((p) => inDay(p.startAt, p.endAt)),
           ),
@@ -135,9 +151,14 @@ export function Calendar(props: Props) {
         {columns.map(({ day }) => (
           <div key={day.getTime()} className={`cal-day-name${sameDay(day, now) ? ' is-today' : ''}`}>
             <span>{fmtWeekday(day)}</span>
-            <b>{day.getDate()}</b>
+            <b>{dayOfMonth(day)}</b>
           </div>
         ))}
+        {currentZone() !== browserZone && (
+          <div className="cal-zone" title="Planner plans in this timezone. Change it in Settings.">
+            Times in {currentZone().replace(/_/g, ' ')}
+          </div>
+        )}
         {hasAllDay && (
           <>
             <div className="cal-allday-label">all day</div>
@@ -159,14 +180,22 @@ export function Calendar(props: Props) {
           <div className="cal-hours" aria-hidden="true">
             {Array.from({ length: 23 }, (_, h) => (
               <span key={h} style={{ top: (h + 1) * HOUR_H }}>
-                {fmtTime(new Date(2020, 0, 1, h + 1))}
+                {fmtHour(h + 1)}
               </span>
             ))}
           </div>
 
           {columns.map(({ day, placed }, di) => {
-            const works = settings.workDays.includes(((day.getDay() + 6) % 7) + 1);
             const isToday = sameDay(day, now);
+            const toY = (d: Date) => ((d.getTime() - day.getTime()) / 3600_000) * HOUR_H;
+            // Shade what's outside working hours: the gaps before, between and after the spans.
+            const off: [number, number][] = [];
+            let edge = 0;
+            for (const [a, b] of workingSpans(settings, day)) {
+              if (toY(a) > edge) off.push([edge, toY(a)]);
+              edge = Math.max(edge, toY(b));
+            }
+            if (edge < 24 * HOUR_H) off.push([edge, 24 * HOUR_H]);
             return (
               <div
                 key={day.getTime()}
@@ -194,19 +223,14 @@ export function Calendar(props: Props) {
                   else props.onMoveEvent(d.id, at, d.minutes);
                 }}
               >
-                {works ? (
-                  <>
-                    <div className="cal-off" style={{ top: 0, height: workStartH * HOUR_H }} />
-                    <div className="cal-off" style={{ top: workEndH * HOUR_H, bottom: 0 }} />
-                  </>
-                ) : (
-                  <div className="cal-off" style={{ inset: 0 }} />
-                )}
+                {off.map(([top, bottom]) => (
+                  <div key={top} className="cal-off" style={{ top, height: bottom - top }} />
+                ))}
 
                 {placed.map((it) => {
                   const style = {
                     top: it.top,
-                    height: it.height - 2,
+                    height: (resizing?.id === it.key ? resizing.height : it.height) - 2,
                     left: `calc(${(it.col / it.cols) * 100}% + 2px)`,
                     width: `calc(${100 / it.cols}% - 5px)`,
                   };
@@ -255,6 +279,7 @@ export function Calendar(props: Props) {
                       draggable={e.source !== 'device'}
                       title={`${e.title}, ${range}${status}`}
                       onDragStart={(ev) => {
+                        if (resizingRef.current) return ev.preventDefault();
                         const grabMin = ((ev.clientY - ev.currentTarget.getBoundingClientRect().top) / HOUR_H) * 60;
                         drag.current = { kind: 'event', id: e.id, minutes, grabMin };
                         ev.dataTransfer.setData('text/plain', e.title);
@@ -285,6 +310,35 @@ export function Calendar(props: Props) {
                       )}
                       <span className="block-title">{e.title}</span>
                       {!short && <span className="block-time">{e.outcome === 'missed' ? `${range} · missed` : range}</span>}
+                      {e.source !== 'device' && !e.allDay && (
+                        <span
+                          className="block-resize"
+                          aria-hidden="true"
+                          title="Drag to change the length"
+                          onClick={(ev) => ev.stopPropagation()}
+                          onPointerDown={(ev) => {
+                            ev.stopPropagation();
+                            ev.preventDefault();
+                            resizingRef.current = true;
+                            const handle = ev.currentTarget;
+                            handle.setPointerCapture(ev.pointerId);
+                            const y0 = ev.clientY;
+                            const h0 = it.height;
+                            const snapped = (y: number) => Math.max((SNAP / 60) * HOUR_H, Math.round((h0 + y - y0) / ((SNAP / 60) * HOUR_H)) * ((SNAP / 60) * HOUR_H));
+                            const move = (m: PointerEvent) => setResizing({ id: it.key, height: snapped(m.clientY) });
+                            const up = (m: PointerEvent) => {
+                              handle.removeEventListener('pointermove', move);
+                              handle.removeEventListener('pointerup', up);
+                              setResizing(null);
+                              setTimeout(() => (resizingRef.current = false));
+                              const newMin = Math.round((snapped(m.clientY) / HOUR_H) * 60);
+                              if (newMin !== minutes) props.onResizeEvent(e.id, new Date(e.startAt), newMin);
+                            };
+                            handle.addEventListener('pointermove', move);
+                            handle.addEventListener('pointerup', up);
+                          }}
+                        />
+                      )}
                     </div>
                   );
                 })}

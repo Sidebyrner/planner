@@ -151,12 +151,15 @@ final class Router {
     /// Bumped to send a tab back to its first page.
     var resets: [Place: Int] = [:]
 
+    /// Sidebar plus calendar (Mac, iPad): the calendar is always showing, so it isn't a place.
+    #if os(macOS)
+    var splitLayout = true
+    #else
+    var splitLayout = false
+    #endif
+
     func go(_ place: Place) {
-        #if os(macOS)
-        self.place = place == .calendar ? .today : place
-        #else
-        self.place = place
-        #endif
+        self.place = splitLayout && place == .calendar ? .today : place
     }
 
     /// A tab tapped: switch to it, or if it's already showing, go back to its first page.

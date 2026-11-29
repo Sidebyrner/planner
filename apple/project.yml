@@ -40,6 +40,16 @@ targets:
         # Keychain group shared with the widget (see Shared/Keychain.swift).
         PlannerKeychainGroup: $(AppIdentifierPrefix)com.sidebyrner.planner.shared
         LSApplicationCategoryType: public.app-category.productivity
+        # Mac: "Add to Planner" in the Services menu for selected text (ServicesProvider).
+        NSServices:
+          - NSMenuItem:
+              default: Add to Planner
+            NSMessage: addToPlanner
+            NSPortName: Planner
+            NSSendTypes:
+              - NSStringPboardType
+              - public.utf8-plain-text
+            NSRequiredContext: {}
         NSCalendarsFullAccessUsageDescription: >-
           Planner reads your calendars so it can plan tasks around your real
           events, and adds the time blocks it books to a "Planner" calendar.

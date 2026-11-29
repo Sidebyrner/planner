@@ -75,6 +75,11 @@ struct TaskListView: View {
             }
         }
         .navigationTitle("Tasks")
+        // Text or links dragged in from another app (Mail, Safari, Notes) become tasks.
+        .dropDestination(for: String.self) { items, _ in
+            Task { await model.addDropped(items) }
+            return !items.isEmpty
+        }
         // Room for the floating bar, so the last rows can scroll clear of it.
         .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 66) }
         // Drawn on top of the list (an inset alone let taps fall through to the rows below).
@@ -376,13 +381,13 @@ struct PlanRow: View {
             Button { Task { await model.toggleDone(task) } } label: { Label("Done", systemImage: "checkmark") }.tint(.green)
         }
         .swipeActions(edge: .trailing) {
-            Button(role: .destructive) { Task { await model.delete(task) } } label: { Label("Delete", systemImage: "trash") }
+            Button { model.taskToDelete = task } label: { Label("Delete", systemImage: "trash") }.tint(.red)
         }
         .contextMenu {
             Button("Open") { onOpen() }
             Button("Mark as Done") { Task { await model.toggleDone(task) } }
             if bookable { Button("Book Next Free Time") { book() } }
-            Button("Delete", role: .destructive) { Task { await model.delete(task) } }
+            Button("Delete…", role: .destructive) { model.taskToDelete = task }
         }
     }
 
@@ -619,7 +624,7 @@ struct TaskRow: View {
             if !task.isWaiting {
                 Button(task.isDone ? "Mark as Not Done" : "Mark as Done") { Task { await model.toggleDone(task) } }
             }
-            Button("Delete", role: .destructive) { Task { await model.delete(task) } }
+            Button("Delete…", role: .destructive) { model.taskToDelete = task }
         }
     }
 
