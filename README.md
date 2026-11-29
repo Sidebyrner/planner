@@ -131,7 +131,7 @@ In production the server refuses to start without `APP_PASSWORD`, `MCP_TOKEN` an
 
 ### Backups and export
 
-The server copies its database once a night (between 02:00 and 06:00 server time, or straight away if the newest copy is more than 30 hours old) with SQLite's `VACUUM INTO`, which is safe while the app is running. Copies are named `planner-2026-11-29T031500Z.db`.
+The server copies its database once a night (between 02:00 and 06:00 server time, or straight away if the newest copy is more than 30 hours old) with SQLite's `VACUUM INTO`, which is safe while the app is running. Copies are named `planner-2026-11-29T031500Z.db`. Each is a full copy, Google and Gmail refresh tokens included, so they are written readable by the server's user only (mode 600); treat them like `/etc/planner.env`.
 
 - `BACKUP_DIR`: where copies go. Default: a `backups/` folder next to `DATABASE_PATH` (on Proxmox, `/var/lib/planner/backups`). Put it on a different disk, or sync it off the machine, if you want it to survive losing that disk. With the systemd unit, a folder outside `/var/lib/planner` also needs adding to `ReadWritePaths`.
 - `BACKUP_KEEP`: how many copies to keep (default 14). Older ones are deleted.

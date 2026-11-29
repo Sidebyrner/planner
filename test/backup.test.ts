@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -43,6 +43,7 @@ describe('backups', () => {
     await seed(planner);
     const { path, file } = backupDatabase(planner.store, { dir, keep: 14 }, new Date('2026-11-29T03:15:00Z'));
     expect(file).toBe('planner-2026-11-29T031500Z.db');
+    expect(statSync(path).mode & 0o777).toBe(0o600);
     const copy = new DatabaseSync(path, { readOnly: true });
     expect((copy.prepare('SELECT title FROM tasks').all() as any[]).map((r) => r.title)).toEqual(['Fix the gutter']);
     expect((copy.prepare('PRAGMA integrity_check').get() as any).integrity_check).toBe('ok');
