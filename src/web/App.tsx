@@ -145,6 +145,15 @@ export function App() {
       setNotice({ text: `Booked ${n} block${n > 1 ? 's' : ''}.` });
     });
 
+  /** How a task block went. Missed work comes back as proposed blocks to book. */
+  const markBlock = async (id: string, outcome: 'done' | 'missed' | 'clear') => {
+    const r = await api<{ replan: ScheduleProposal | null }>('POST', `/events/${id}/outcome`, { outcome, finish: outcome === 'done' });
+    if (r.replan?.blocks.length) {
+      setProposal(r.replan);
+      setNotice({ text: 'Marked missed. New time is proposed on the calendar: book it, or drop the blocks you don’t want.' });
+    }
+  };
+
   const dropProposal = (p: ProposedBlock) =>
     setProposal((cur) => {
       if (!cur) return cur;
@@ -273,6 +282,7 @@ export function App() {
             litTaskId={litTaskId}
             onHoverTask={setLitTaskId}
             onOpenEvent={setEventOpen}
+            onToggleBlockDone={(e) => act(() => markBlock(e.id, e.outcome === 'done' ? 'clear' : 'done'))}
             onNewEvent={(at) =>
               setEventOpen({ title: '', notes: '', startAt: at.toISOString(), endAt: new Date(at.getTime() + 3600_000).toISOString(), taskId: null, source: 'local', allDay: false })
             }
@@ -321,8 +331,8 @@ export function App() {
             await actStrict(() => api('DELETE', `/events/${eventOpen.id}`));
             setEventOpen(null);
           }}
-          onDoneTask={async () => {
-            await actStrict(() => api('PATCH', `/tasks/${eventOpen.taskId}`, { status: 'done' }));
+          onMark={async (outcome) => {
+            await actStrict(() => markBlock(eventOpen.id!, outcome));
             setEventOpen(null);
           }}
         />

@@ -5,12 +5,38 @@ import PlannerKit
 extension AppModel {
     // MARK: Blocks
 
-    /// Record how a task block went. Missed work comes back with fresh time proposed.
+    /// Record how a task block went; `nil` un-marks it. `finish` completes the block's
+    /// tasks too (ticking it off on the calendar). This is the one way a block gets done,
+    /// so Insights counts it as kept. Missed work comes back with fresh time proposed,
+    /// shown as dashed blocks on the calendar (and on Today when it fits today).
     @discardableResult
-    func mark(_ block: CalEvent, _ outcome: BlockOutcome) async -> BlockMarkResult? {
+    func mark(_ block: CalEvent, _ outcome: BlockOutcome?, finish: Bool = false) async -> BlockMarkResult? {
+        let completes = outcome == .done && (finish || block.isBatch)
+        let saved = showBeforeSync { state in
+            if let i = state.events.firstIndex(where: { $0.id == block.id }) { state.events[i].outcome = outcome }
+            guard completes else { return }
+            for id in block.allTaskIds {
+                if let j = state.tasks.firstIndex(where: { $0.id == id }) { state.tasks[j].status = .done }
+            }
+        }
         var result: BlockMarkResult?
-        await perform { result = try await $0.markBlock(id: block.id, outcome) }
+        if !(await perform({ result = try await $0.markBlock(id: block.id, outcome, finish: finish) })) {
+            restore(saved)
+        }
+        if let replan = result?.replan, !replan.blocks.isEmpty { offer(replan) }
         return result
+    }
+
+    /// Ticks a block off on the calendar, or takes the tick back.
+    func toggleBlockDone(_ block: CalEvent) async {
+        await mark(block, block.outcome == .done ? nil : .done, finish: true)
+    }
+
+    /// New time for missed work, to review before booking.
+    func offer(_ replan: ScheduleProposal) {
+        proposal = replan
+        let end = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())) ?? Date()
+        todayProposal = replan.blocks.filter { $0.startAt < end }
     }
 
     /// Task blocks that have ended in the last `days` days, still have open work and nobody has marked.

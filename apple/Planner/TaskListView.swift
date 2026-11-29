@@ -92,7 +92,7 @@ struct TaskListView: View {
         .toolbar {
             ToolbarItem {
                 Button { Task { await model.sync() } } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
-                    .keyboardShortcut("r")
+                    .help("Sync now (⌘R)")
             }
             AddToolbar()
         }

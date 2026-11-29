@@ -195,6 +195,20 @@ final class AppModel {
 
     // MARK: Actions
 
+    /// Shows a change straight away, before the server confirms it; the sync after the
+    /// action replaces it. Returns the state to put back if the action fails.
+    func showBeforeSync(_ change: (inout AppState) -> Void) -> AppState? {
+        guard var next = state else { return nil }
+        let saved = state
+        change(&next)
+        state = next
+        return saved
+    }
+
+    func restore(_ saved: AppState?) {
+        if let saved { state = saved }
+    }
+
     /// Runs `work` against the server, then syncs so the calendar follows.
     @discardableResult
     func perform(_ work: (PlannerAPI) async throws -> Void) async -> Bool {
@@ -371,6 +385,11 @@ final class AppModel {
         return state?.projects.first { $0.id == id }
     }
 
+    /// The event as the latest state has it (a sheet opened on an older copy).
+    func event(id: String) -> CalEvent? {
+        state?.events.first { $0.id == id }
+    }
+
     @discardableResult
     func saveProject(id: String?, _ patch: ProjectPatch) async -> Bool {
         await perform { api in
@@ -491,13 +510,6 @@ final class AppModel {
         await move(event, to: tomorrow)
     }
 
-    /// Marks every task in a block done (which also gives back their remaining time).
-    func completeTasks(in event: CalEvent) async {
-        let ids = event.allTaskIds
-        await perform { api in
-            for id in ids { _ = try await api.updateTask(id: id, TaskPatch(status: .done)) }
-        }
-    }
 
     // MARK: Plan the rest of today
 

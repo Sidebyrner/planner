@@ -266,7 +266,7 @@ private struct EventActions: View {
     var body: some View {
         if event.source == .local {
             if event.isTaskBlock {
-                Button { Task { await model.completeTasks(in: event) } } label: { Label("Done", systemImage: "checkmark") }
+                Button { Task { await model.mark(event, .done, finish: true) } } label: { Label("Done", systemImage: "checkmark") }
             }
             Button { Task { await model.push(event, minutes: 15) } } label: { Label("Push 15 min", systemImage: "clock.arrow.circlepath") }
             Button { Task { await model.moveToTomorrow(event) } } label: { Label("Move to Tomorrow", systemImage: "arrow.right.to.line") }

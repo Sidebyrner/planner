@@ -376,10 +376,16 @@ export function buildMcpServer(planner: Planner): McpServer {
       description:
         'Record how a task block went. done: its minutes come off the task\'s estimate (the task completes when none are ' +
         'left; a Quick batch completes all its tasks). missed: nothing was done; the block stays as a record and replan ' +
-        'proposes new time for the work (book it with apply_schedule). get_agenda lists blocks to review.',
-      inputSchema: { id: z.string().describe('Block (event) id'), outcome: z.enum(['done', 'missed']) },
+        'proposes new time for the work (book it with apply_schedule). clear: un-mark it (undoes a done). ' +
+        'finish with done: complete every task in the block even if estimate is left (the user says it is finished). ' +
+        'get_agenda lists blocks to review.',
+      inputSchema: {
+        id: z.string().describe('Block (event) id'),
+        outcome: z.enum(['done', 'missed', 'clear']),
+        finish: z.boolean().optional().describe('With done: the task is finished, whatever estimate is left.'),
+      },
     },
-    tool(({ id, outcome }) => planner.markBlock(id, outcome)),
+    tool(({ id, outcome, finish }) => planner.markBlock(id, outcome, { finish })),
   );
 
   server.registerTool(
