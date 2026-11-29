@@ -153,6 +153,16 @@ public struct PlannerTask: Codable, Identifiable, Hashable, Sendable {
     public var seriesId: String? = nil
     /// A repeating task stays out of sight until this time (its lead time).
     public var showFrom: Date? = nil
+    /// Do it at exactly this time: Plan books it there and nowhere else.
+    public var pinnedAt: Date? = nil
+    /// Not scheduled until this task is done or has its time booked.
+    public var afterTaskId: String? = nil
+    /// Smallest block worth booking for it (default 30).
+    public var minChunkMin: Int? = nil
+    /// Book it in one sitting.
+    public var noSplit: Bool = false
+    /// Minutes actually spent: blocks marked done for it.
+    public var actualMin: Int = 0
     /// When the current wait (or the last chase) began. Set by the server.
     public var waitingSince: Date? = nil
     /// When the person emailed back, found by the server through Gmail.
@@ -177,6 +187,7 @@ extension PlannerTask {
         case id, title, notes, status, priority, estimateMin, dueAt, createdAt, completedAt, projectId, checklist, waitingOn, followUpAt
         case links, contact, source, externalRef, recurrence, seriesId, showFrom
         case waitingSince, repliedAt, replySnippet
+        case pinnedAt, afterTaskId, minChunkMin, noSplit, actualMin
     }
 
     /// Fields added later are optional, so a cache or server from before them still decodes.
@@ -206,6 +217,11 @@ extension PlannerTask {
         waitingSince = try c.decodeIfPresent(Date.self, forKey: .waitingSince)
         repliedAt = try c.decodeIfPresent(Date.self, forKey: .repliedAt)
         replySnippet = try c.decodeIfPresent(String.self, forKey: .replySnippet)
+        pinnedAt = try c.decodeIfPresent(Date.self, forKey: .pinnedAt)
+        afterTaskId = try c.decodeIfPresent(String.self, forKey: .afterTaskId)
+        minChunkMin = try c.decodeIfPresent(Int.self, forKey: .minChunkMin)
+        noSplit = try c.decodeIfPresent(Bool.self, forKey: .noSplit) ?? false
+        actualMin = try c.decodeIfPresent(Int.self, forKey: .actualMin) ?? 0
     }
 }
 
@@ -364,11 +380,15 @@ public struct Settings: Codable, Hashable, Sendable {
     /// Unmarked task blocks count as missed this many hours after they end, and are
     /// booked again. 0 = off.
     public var rebookAfterHours: Int = 0
+    /// Most minutes of task blocks in a day. 0 = no limit.
+    public var dailyCapMin: Int = 0
+    /// Kept free inside working hours (lunch).
+    public var breaks: [TimeWindow] = []
 }
 
 extension Settings {
     private enum CodingKeys: String, CodingKey {
-        case timezone, timezoneConfirmed, workStart, workEnd, workDays, maxBlockMin, horizonDays, bufferMin, bufferMinEventMin, rebookAfterHours
+        case timezone, timezoneConfirmed, workStart, workEnd, workDays, maxBlockMin, horizonDays, bufferMin, bufferMinEventMin, rebookAfterHours, dailyCapMin, breaks
     }
 
     public init(from decoder: Decoder) throws {
@@ -383,6 +403,8 @@ extension Settings {
         bufferMin = try c.decodeIfPresent(Int.self, forKey: .bufferMin) ?? 0
         bufferMinEventMin = try c.decodeIfPresent(Int.self, forKey: .bufferMinEventMin) ?? 120
         rebookAfterHours = try c.decodeIfPresent(Int.self, forKey: .rebookAfterHours) ?? 0
+        dailyCapMin = try c.decodeIfPresent(Int.self, forKey: .dailyCapMin) ?? 0
+        breaks = (try? c.decodeIfPresent([TimeWindow].self, forKey: .breaks)) ?? []
     }
 }
 
@@ -409,11 +431,28 @@ public struct ScheduleProposal: Codable, Hashable, Sendable {
         public var taskId: String
         public var title: String
         public var remainingMin: Int
+        /// Why, when it isn't just "no room" ("Waits for “Buy paint”…").
+        public var reason: String? = nil
+    }
+
+    /// A booked block the proposal gives up to make room (make room).
+    public struct Move: Codable, Hashable, Sendable {
+        public struct Span: Codable, Hashable, Sendable {
+            public var startAt: Date
+            public var endAt: Date
+        }
+        public var eventId: String
+        public var title: String
+        public var from: Span
     }
 
     public var blocks: [ProposedBlock]
     /// Tasks that did not fit inside the planning horizon.
     public var unscheduled: [Unscheduled]
+    /// Days over the daily limit and the like.
+    public var warnings: [String]? = nil
+    /// Blocks to remove first when booking (they get new times in `blocks`).
+    public var release: [Move]? = nil
 }
 
 public struct FreeSlot: Codable, Hashable, Sendable {
@@ -440,6 +479,16 @@ public struct Captured: Codable, Hashable, Sendable {
     /// "@Sam …" makes a waiting-on task.
     public var waitingOn: String? = nil
     public var followUpAt: Date? = nil
+    /// "every Monday", "daily": the line repeats.
+    public var recurrence: Recurrence? = nil
+    /// "start Tuesday": out of sight until then.
+    public var showFrom: Date? = nil
+    /// Steps from "- " lines under it.
+    public var checklist: [String]? = nil
+    /// The #tag matched nothing but looks like a typo of this project's tag.
+    public var didYouMean: String? = nil
+    /// No estimate typed: what this project's tasks usually take.
+    public var suggestedEstimateMin: Int? = nil
 }
 
 public struct CaptureResult: Codable, Hashable, Sendable {
@@ -472,10 +521,12 @@ public struct AppState: Codable, Hashable, Sendable {
     public var google: GoogleStatus
     public var projects: [Project] = []
     public var gmail: GmailStatus? = nil
+    /// Routines finished (Plan My Day…), by name: the day each was last done, YYYY-MM-DD.
+    public var routinesDone: [String: String] = [:]
 }
 
 extension AppState {
-    private enum CodingKeys: String, CodingKey { case tasks, events, settings, google, projects, gmail }
+    private enum CodingKeys: String, CodingKey { case tasks, events, settings, google, projects, gmail, routinesDone }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -485,7 +536,48 @@ extension AppState {
         google = try c.decode(GoogleStatus.self, forKey: .google)
         projects = try c.decodeIfPresent([Project].self, forKey: .projects) ?? []
         gmail = try? c.decodeIfPresent(GmailStatus.self, forKey: .gmail)
+        routinesDone = try c.decodeIfPresent([String: String].self, forKey: .routinesDone) ?? [:]
     }
+}
+
+/// How a week went (GET /api/insights), worked out by the server.
+public struct Insights: Codable, Hashable, Sendable {
+    public struct Day: Codable, Hashable, Sendable {
+        public var date: String
+        public var count: Int
+    }
+    public struct ProjectRow: Codable, Hashable, Sendable {
+        public var projectId: String?
+        public var name: String?
+        public var count: Int
+        public var minutes: Int
+        public var kept: Int
+        public var missed: Int
+    }
+    public struct Estimate: Codable, Hashable, Sendable {
+        public var projectId: String?
+        public var name: String?
+        public var tasks: Int
+        public var estimatedMin: Int
+        public var actualMin: Int
+        public var ratio: Double
+        public var typicalMin: Int
+    }
+
+    public var weekStart: String
+    public var days: [Day]
+    public var total: Int
+    public var lastWeekTotal: Int
+    public var minutesDone: Int
+    public var byProject: [ProjectRow]
+    public var blocksKept: Int
+    public var blocksMissed: Int
+    public var withDue: Int
+    public var onTime: Int
+    public var carriedOver: Int
+    public var streak: Int
+    public var estimates: [Estimate]
+    public var tips: [String]
 }
 
 // MARK: - Inbox (Gmail)
@@ -572,12 +664,21 @@ public struct TaskPatch: Codable, Hashable, Sendable {
     public var links: [TaskLink]?
     public var contact: Contact??
     public var recurrence: Recurrence??
+    public var pinnedAt: Date??
+    public var afterTaskId: String??
+    public var minChunkMin: Int??
+    public var noSplit: Bool?
 
     public init(
         title: String? = nil, notes: String? = nil, status: TaskStatus? = nil, priority: Int? = nil, estimateMin: Int? = nil,
         dueAt: Date?? = nil, projectId: String?? = nil, checklist: [ChecklistItem]? = nil, waitingOn: String?? = nil, followUpAt: Date?? = nil,
-        links: [TaskLink]? = nil, contact: Contact?? = nil, recurrence: Recurrence?? = nil
+        links: [TaskLink]? = nil, contact: Contact?? = nil, recurrence: Recurrence?? = nil,
+        pinnedAt: Date?? = nil, afterTaskId: String?? = nil, minChunkMin: Int?? = nil, noSplit: Bool? = nil
     ) {
+        self.pinnedAt = pinnedAt
+        self.afterTaskId = afterTaskId
+        self.minChunkMin = minChunkMin
+        self.noSplit = noSplit
         self.links = links
         self.contact = contact
         self.recurrence = recurrence
@@ -595,6 +696,7 @@ public struct TaskPatch: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case title, notes, status, priority, estimateMin, dueAt, projectId, checklist, waitingOn, followUpAt, links, contact, recurrence
+        case pinnedAt, afterTaskId, minChunkMin, noSplit
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -612,6 +714,10 @@ public struct TaskPatch: Codable, Hashable, Sendable {
         try c.encodeIfPresent(links, forKey: .links)
         try Self.encode(contact, .contact, &c)
         try Self.encode(recurrence, .recurrence, &c)
+        try Self.encode(pinnedAt, .pinnedAt, &c)
+        try Self.encode(afterTaskId, .afterTaskId, &c)
+        try Self.encode(minChunkMin, .minChunkMin, &c)
+        try c.encodeIfPresent(noSplit, forKey: .noSplit)
     }
 
     /// Read back from the outbox on disk. A key present as null clears that field.
@@ -634,6 +740,10 @@ public struct TaskPatch: Codable, Hashable, Sendable {
         followUpAt = try clearable(.followUpAt)
         contact = try clearable(.contact)
         recurrence = try clearable(.recurrence)
+        pinnedAt = try clearable(.pinnedAt)
+        afterTaskId = try clearable(.afterTaskId)
+        minChunkMin = try clearable(.minChunkMin)
+        noSplit = try c.decodeIfPresent(Bool.self, forKey: .noSplit)
     }
 
     private static func encode<T: Encodable>(_ value: T??, _ key: CodingKeys, _ c: inout KeyedEncodingContainer<CodingKeys>) throws {
@@ -736,11 +846,16 @@ public struct SettingsPatch: Encodable, Hashable, Sendable {
     public var bufferMin: Int?
     public var bufferMinEventMin: Int?
     public var rebookAfterHours: Int?
+    public var dailyCapMin: Int?
+    public var breaks: [TimeWindow]?
 
     public init(
         timezone: String? = nil, timezoneConfirmed: Bool? = nil, workStart: String? = nil, workEnd: String? = nil, workDays: [Int]? = nil,
-        maxBlockMin: Int? = nil, horizonDays: Int? = nil, bufferMin: Int? = nil, bufferMinEventMin: Int? = nil, rebookAfterHours: Int? = nil
+        maxBlockMin: Int? = nil, horizonDays: Int? = nil, bufferMin: Int? = nil, bufferMinEventMin: Int? = nil, rebookAfterHours: Int? = nil,
+        dailyCapMin: Int? = nil, breaks: [TimeWindow]? = nil
     ) {
+        self.dailyCapMin = dailyCapMin
+        self.breaks = breaks
         self.timezone = timezone
         self.timezoneConfirmed = timezoneConfirmed
         self.workStart = workStart

@@ -6,11 +6,14 @@ import SwiftUI
 struct InsightsView: View {
     @Environment(AppModel.self) private var model
     @State private var weeksBack = 0
+    @State private var fromServer: [Int: WeekInsights] = [:]
 
     private var weekDate: Date { Date().addingTimeInterval(Double(-7 * 86_400 * weeksBack)) }
 
     var body: some View {
-        let insights = model.insights(weekOf: weekDate)
+        // The server's numbers when it can be reached (every week, plus estimate accuracy),
+        // else what the device can work out from the fortnight it keeps.
+        let insights = fromServer[weeksBack] ?? model.insights(weekOf: weekDate)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 weekPicker(insights)
@@ -23,6 +26,9 @@ struct InsightsView: View {
         }
         .background(Color.pageBackground)
         .navigationTitle("Insights")
+        .task(id: weeksBack) {
+            if let week = await model.serverInsights(weekOf: weekDate) { fromServer[weeksBack] = week }
+        }
     }
 
     private func weekPicker(_ insights: WeekInsights) -> some View {
@@ -109,6 +115,23 @@ struct InsightsSummary: View {
                             }
                         }
                     }
+                }
+            }
+
+            if !insights.estimates.isEmpty {
+                Card(title: "How long things really take", symbol: "stopwatch.fill") {
+                    ForEach(insights.estimates, id: \.self) { e in
+                        HStack {
+                            Text(e.name ?? "No project").font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Text("\(String(format: "%.1f", e.ratio))× estimate · usually \(Format.duration(e.typicalMin))")
+                                .font(.caption)
+                                .foregroundStyle(e.ratio >= 1.3 ? Color.orange : Color.secondary)
+                        }
+                    }
+                    Text("From blocks you marked done in the last 90 days. New tasks in these projects start at their usual length.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
             }
 

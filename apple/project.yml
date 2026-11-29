@@ -39,6 +39,8 @@ targets:
       - target: PlannerWidget
       - target: PlannerShare
         destinationFilters: [iOS]
+    scheme:
+      testTargets: [PlannerTests]
     info:
       path: Planner/Info.plist
       properties:
@@ -92,6 +94,25 @@ targets:
         "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": Planner/Planner-iOS.entitlements
         "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Planner/Planner-iOS.entitlements
         "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": Planner/Planner-macOS.entitlements
+
+  # The app's logic (AppModel, routines, insights) tested on the Mac without launching the app:
+  # its sources are compiled straight into the test bundle, so no server or Keychain is touched.
+  PlannerTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Planner
+        excludes: ["*.entitlements", "PlannerApp.swift", "MacExtras.swift", "Info.plist", "Assets.xcassets"]
+      - Shared
+      - SharedIntents
+      - PlannerTests
+    dependencies:
+      - package: PlannerKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sidebyrner.planner.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO
 
   PlannerWidget:
     type: app-extension

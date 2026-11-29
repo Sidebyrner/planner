@@ -116,9 +116,28 @@ public struct PlannerAPI: Sendable {
         return try await call("POST", "api/events/\(id)/outcome", body: body)
     }
 
-    public func applySchedule(_ blocks: [BlockBooking]) async throws -> [CalEvent] {
-        struct Body: Encodable { var blocks: [BlockBooking] }
-        return try await call("POST", "api/schedule/apply", body: Body(blocks: blocks))
+    /// Books blocks; `release` are blocks to give up first (a make-room proposal's).
+    public func applySchedule(_ blocks: [BlockBooking], release: [String] = []) async throws -> [CalEvent] {
+        struct Body: Encodable { var blocks: [BlockBooking]; var release: [String]? }
+        return try await call("POST", "api/schedule/apply", body: Body(blocks: blocks, release: release.isEmpty ? nil : release))
+    }
+
+    /// New time for an urgent task, moving less urgent blocks out of its way. Nothing is booked.
+    public func makeRoom(taskId: String) async throws -> ScheduleProposal {
+        struct Body: Encodable { var taskId: String }
+        return try await call("POST", "api/schedule/make-room", body: Body(taskId: taskId))
+    }
+
+    /// How the week containing `week` went (this week when nil).
+    public func insights(week: Date? = nil) async throws -> Insights {
+        let path = week.map { "api/insights?week=\(PlannerJSON.format($0).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")" } ?? "api/insights"
+        return try await call("GET", path)
+    }
+
+    /// Records that a routine was finished on `day` (YYYY-MM-DD), for every device.
+    public func finishRoutine(_ name: String, day: String) async throws {
+        struct Body: Encodable { var day: String }
+        _ = try await call("POST", "api/routines/\(name)/done", body: Body(day: day), as: [String: String].self)
     }
 
     public func projects() async throws -> [Project] {
@@ -201,7 +220,14 @@ public struct PlannerAPI: Sendable {
         body: (any Encodable)? = nil,
         as _: Response.Type = Response.self
     ) async throws -> Response {
-        var request = URLRequest(url: baseURL.appending(path: path))
+        // "api/insights?week=…": the query goes on as a query, not as part of the path.
+        let parts = path.split(separator: "?", maxSplits: 1).map(String.init)
+        var url = baseURL.appending(path: parts[0])
+        if parts.count > 1, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            components.percentEncodedQuery = parts[1]
+            url = components.url ?? url
+        }
+        var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token, !token.isEmpty {

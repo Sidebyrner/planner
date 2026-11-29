@@ -26,6 +26,11 @@ struct TaskDetailView: View {
     @State private var newLinkLabel = ""
     @State private var newLinkURL = ""
     @State private var repeatRule: RepeatDraft
+    @State private var isPinned: Bool
+    @State private var pinnedAt: Date
+    @State private var afterTaskId: String?
+    @State private var minChunk: Int
+    @State private var noSplit: Bool
     @State private var saving = false
 
     init(task: PlannerTask) {
@@ -45,6 +50,11 @@ struct TaskDetailView: View {
         _phone = State(initialValue: task.contact?.phone ?? "")
         _links = State(initialValue: task.links)
         _repeatRule = State(initialValue: RepeatDraft(task.recurrence, due: task.dueAt))
+        _isPinned = State(initialValue: task.pinnedAt != nil)
+        _pinnedAt = State(initialValue: task.pinnedAt ?? Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: Date().addingTimeInterval(86_400)) ?? Date())
+        _afterTaskId = State(initialValue: task.afterTaskId)
+        _minChunk = State(initialValue: task.minChunkMin ?? 30)
+        _noSplit = State(initialValue: task.noSplit)
     }
 
     private var newLink: TaskLink? { TaskLink.normalized(label: newLinkLabel, url: newLinkURL) }
@@ -82,6 +92,39 @@ struct TaskDetailView: View {
                     }
 
                     RepeatSection(rule: $repeatRule, hasDue: hasDue)
+
+                    Section {
+                        Toggle("At an exact time", isOn: $isPinned)
+                        if isPinned {
+                            DatePicker("Starts", selection: $pinnedAt)
+                        }
+                        Picker("After", selection: $afterTaskId) {
+                            Text("Any time").tag(String?.none)
+                            ForEach(model.openTasks.filter { $0.id != task.id }) { other in
+                                Text(other.title).tag(String?.some(other.id))
+                            }
+                        }
+                        Toggle("In one sitting", isOn: $noSplit)
+                        if !noSplit {
+                            Stepper("Shortest block: \(Format.duration(minChunk))", value: $minChunk, in: 15...240, step: 15)
+                        }
+                        if task.actualMin > 0 {
+                            LabeledContent("Time spent so far", value: Format.duration(task.actualMin))
+                        }
+                        if task.status == .todo && hasDue {
+                            Button {
+                                Task {
+                                    if await model.makeRoom(for: task) { dismiss() }
+                                }
+                            } label: {
+                                Label("Make Room Before It's Due", systemImage: "arrow.left.and.right.square")
+                            }
+                        }
+                    } header: {
+                        Text("Scheduling")
+                    } footer: {
+                        Text("Plan books an exact-time task there and nowhere else, and starts an “after” task only once the other is done or booked. Make Room proposes moving less urgent blocks; nothing moves until you book it.")
+                    }
                 }
 
                 Section {
@@ -263,7 +306,11 @@ struct TaskDetailView: View {
             followUpAt: waiting ? .some(followUp) : nil,
             links: allLinks != task.links ? allLinks : nil,
             contact: contact != task.contact ? .some(contact) : nil,
-            recurrence: repeatRule.rule != task.recurrence ? .some(repeatRule.rule) : nil
+            recurrence: repeatRule.rule != task.recurrence ? .some(repeatRule.rule) : nil,
+            pinnedAt: .some(isPinned ? pinnedAt : nil),
+            afterTaskId: .some(afterTaskId),
+            minChunkMin: .some(noSplit || minChunk == 30 ? nil : minChunk),
+            noSplit: noSplit
         )
         Task {
             if await model.update(task, patch) { dismiss() }

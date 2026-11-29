@@ -83,6 +83,16 @@ export interface Task {
   repliedAt: string | null;
   /** The start of that email. */
   replySnippet: string | null;
+  /** Do it at exactly this time: the scheduler books it there and nowhere else. */
+  pinnedAt: string | null;
+  /** Can't start until this task is done (or has all its time booked earlier). */
+  afterTaskId: string | null;
+  /** Smallest block worth having for this task. Default 30 minutes. */
+  minChunkMin: number | null;
+  /** Book it in one sitting, never split across blocks. */
+  noSplit: boolean;
+  /** Minutes actually spent: the blocks marked done for it. Set by the server. */
+  actualMin: number;
 }
 
 /** A weekly window, e.g. weekdays 06:45–08:15, in the user's timezone. */
@@ -180,6 +190,10 @@ export interface Settings {
   ignoreMatch: string[];
   /** Series keys (see seriesKey) of repeating events the scheduler ignores. */
   ignoredSeries: string[];
+  /** Kept free inside working hours, e.g. lunch on weekdays 12:00–13:00. */
+  breaks: TimeWindow[];
+  /** Most minutes of task blocks in one day. 0 = no limit. */
+  dailyCapMin: number;
   /**
    * Task blocks still unmarked this many hours after they end count as missed, and
    * their work is booked again automatically. 0 = off: they wait for you to review.
@@ -202,10 +216,21 @@ export interface ProposedBlock {
   outsideWindow?: boolean;
 }
 
+/** A task block the scheduler would move to make room for something more urgent. */
+export interface BlockMove {
+  eventId: string;
+  title: string;
+  from: { startAt: string; endAt: string };
+}
+
 export interface ScheduleProposal {
   blocks: ProposedBlock[];
-  /** Tasks that did not fit inside the planning horizon. */
-  unscheduled: { taskId: string; title: string; remainingMin: number }[];
+  /** Tasks that did not fit inside the planning horizon, with why when it isn't just "no room". */
+  unscheduled: { taskId: string; title: string; remainingMin: number; reason?: string }[];
+  /** Days booked past dailyCapMin, or other things worth knowing about the plan. */
+  warnings?: string[];
+  /** Booked blocks to give up so the new ones fit (make room). Applying removes them first. */
+  release?: BlockMove[];
 }
 
 export interface FreeSlot {
@@ -231,6 +256,37 @@ export interface Captured {
   /** "@Sam …" makes a waiting-on task. */
   waitingOn: string | null;
   followUpAt: string | null;
+  /** "every Monday", "daily", "every month on the 15th". Only present when the line repeats. */
+  recurrence?: Recurrence;
+  /** "start Tuesday": the task stays out of the lists until then. */
+  showFrom?: string;
+  /** Lines under it starting with "- ", "* " or "[ ]". */
+  checklist?: string[];
+  /** The #tag matched nothing but looks like a typo of this existing project's tag. */
+  didYouMean?: string;
+  /** No estimate typed: what tasks in this project usually take (used when it's added). */
+  suggestedEstimateMin?: number;
+}
+
+/** How a week went (GET /api/insights). */
+export interface Insights {
+  /** Monday, YYYY-MM-DD in the user's timezone. */
+  weekStart: string;
+  days: { date: string; count: number }[];
+  total: number;
+  lastWeekTotal: number;
+  /** Time actually spent where blocks were marked, else the estimates. */
+  minutesDone: number;
+  byProject: { projectId: string | null; name: string | null; count: number; minutes: number; kept: number; missed: number }[];
+  blocksKept: number;
+  blocksMissed: number;
+  withDue: number;
+  onTime: number;
+  carriedOver: number;
+  streak: number;
+  /** Per project: how long finished tasks really took against their estimates. */
+  estimates: { projectId: string | null; name: string | null; tasks: number; estimatedMin: number; actualMin: number; ratio: number; typicalMin: number }[];
+  tips: string[];
 }
 
 export interface GoogleStatus {
@@ -290,6 +346,8 @@ export interface AppState {
   settings: Settings;
   google: GoogleStatus;
   gmail: GmailStatus;
+  /** Guided routines (Plan My Day, Wrap Up…) and the day each was last finished, YYYY-MM-DD. */
+  routinesDone?: Record<string, string>;
 }
 
 /** The working-hour ranges in force: per-day workHours when set, else the one weekly range. */

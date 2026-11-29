@@ -52,8 +52,16 @@ How a typed line is read:
 - `45 min`, `2h`, `1.5 hours` set the estimate (or the event length)
 - `!high`, `!low`, `urgent`, `p1`, `p3` set priority
 - Start with `task:` or `event:` to force either
+- `every Monday and Thursday`, `daily`, `every other week`, `monthly on the 1st`, `every weekday` make it repeat
+- `start Tuesday` (or `not before the 3rd`) keeps it out of the lists until then
+- `!` on its own means high priority, like `!!` and `!high`
+- Several lines add several tasks; lines starting `- ` or `* ` become steps of the task above
+- A `#tag` one or two letters off an existing project is refused with "did you mean"; add it again to make the new project
+- With no time given, a task in a project starts at what that project's tasks usually take (from blocks you marked done)
 
-Working hours, working days, the longest single block and how far ahead to plan are in Settings.
+Working hours (the same every day, or different per day), breaks like lunch, the most task time in one day, the longest single block and how far ahead to plan are in Settings.
+
+A task can be set to happen **at an exact time** (Plan books it there and nowhere else), **after** another task (it isn't booked until that one is done or booked), **in one sitting**, or with a **shortest block** other than 30 minutes. When something urgent won't fit before it's due, **Make room** (task details) proposes moving less urgent blocks out of its way; nothing moves until you book the proposal. **Insights** (web and apps) show the week, and how long each project's tasks really take against your estimates.
 
 Tick a task block on the calendar when it's done: the block is marked done and its task finished. Right-click it (long-press on iPhone) for **Done for now** (the time counts, the task stays open) or **Missed**, which proposes new time to book. Blocks you never mark wait on Today under "Did these happen?"; set **Rebook blocks I don't mark** in Settings to have Planner treat them as missed after a number of hours and book new time itself.
 
@@ -77,13 +85,15 @@ Claude Code:
 claude mcp add --transport http planner https://YOUR-APP.fly.dev/mcp --header "Authorization: Bearer YOUR_MCP_TOKEN"
 ```
 
-Tools: `get_agenda`, `get_now`, `list_tasks`, `create_task`, `update_task`, `delete_task`, `set_checklist`, `check_item`, `list_waiting`, `list_projects`, `create_project`, `update_project`, `get_project`, `plan_week`, `weekly_review`, `list_events`, `create_event`, `update_event`, `delete_event`, `ignore_event`, `find_free_slots`, `propose_schedule`, `apply_schedule`, `auto_schedule`, `capture`, `get_settings`, `update_settings`, `mark_block`.
+Tools: `get_agenda`, `get_now`, `list_tasks`, `create_task`, `update_task`, `delete_task`, `set_checklist`, `check_item`, `list_waiting`, `list_projects`, `create_project`, `update_project`, `get_project`, `delete_project`, `plan_week`, `weekly_review`, `get_insights`, `list_events`, `create_event`, `update_event`, `delete_event`, `ignore_event`, `find_free_slots`, `propose_schedule`, `apply_schedule`, `auto_schedule`, `make_room`, `reschedule_missed`, `capture`, `get_settings`, `update_settings`, `mark_block`, and with Gmail connected `list_inbox`, `read_email_thread`, `reply_to_email` (sends real email), `archive_email`, `email_to_task`. Prompts: `plan_my_day`, `weekly_review`, `triage_inbox`.
+
+Besides `MCP_TOKEN`, you can make agent tokens in the web app's Settings › Access, each read-and-change or **read only** (a read-only token only sees the tools that change nothing). Each token, device and connector can be revoked there, and each is limited to 300 requests a minute.
 
 Set `WEBHOOK_URL` (and optionally `WEBHOOK_SECRET`) to get a `block.started` POST as each task block begins, with the block's tasks, the next unchecked step, links and contact. The body is signed in `X-Planner-Signature: sha256=<HMAC>`.
 
 Then ask things like "what's on my plate today?", "add a 2-hour task to draft the winter menu, due Tuesday, and find time for it", or "I'm out Thursday afternoon, move my blocks".
 
-The claude.ai and mobile apps add custom connectors through OAuth rather than a fixed bearer token, so this endpoint works with Claude Code and other clients that can send a header. Adding OAuth is the next step if you want it in those apps.
+claude.ai and the Claude apps can also connect through OAuth: add `<public address>/mcp` as a custom connector with no header, and Planner shows a page asking for your app password and whether the connector may change things or only read. The sign-in and token addresses Planner gives the connector are built from `MCP_PUBLIC_URL` (or `PUBLIC_URL` when that's unset), so set `MCP_PUBLIC_URL` when the address agents reach `/mcp` at isn't `PUBLIC_URL`, for example a public Tailscale Funnel address next to a tailnet-only app. `/oauth/*` and `/.well-known/oauth-*` must be reachable at that address too.
 
 ## Sync with the iOS and macOS apps
 
@@ -142,6 +152,8 @@ Generate the token and secret with `openssl rand -base64 32`. Add `GOOGLE_CLIENT
 
 In production the server refuses to start without `APP_PASSWORD`, `MCP_TOKEN` and `SESSION_SECRET`. Keep it to a single machine: the database is one file on one volume.
 
+Security: web sign-ins are kept on the server (Settings › Access lists them and can sign any out; signing out ends the session for good). The iPhone and Mac apps can each have their own device token from Settings › Access instead of sharing `DEVICE_TOKEN`. Google and Gmail tokens are sealed in the database with a key derived from `SESSION_SECRET`, so changing that secret means reconnecting Google. Every response carries a strict content security policy and no-framing headers. Requests that arrive through Tailscale Funnel (marked by its `Tailscale-Funnel-Request` header) only reach `/mcp` and its sign-in pages; everything else answers 404 even if the Funnel is set up too widely.
+
 ### Backups and export
 
 The server copies its database once a night (between 02:00 and 06:00 server time, or straight away if the newest copy is more than 30 hours old) with SQLite's `VACUUM INTO`, which is safe while the app is running. Copies are named `planner-2026-11-29T031500Z.db`. Each is a full copy, Google and Gmail refresh tokens included, so they are written readable by the server's user only (mode 600); treat them like `/etc/planner.env`.
@@ -172,14 +184,23 @@ Sign in first to get the cookie (`curl -c cookies.txt -H 'content-type: applicat
 The running instance lives in an unprivileged Debian 12 LXC (container 109, `planner`) on a Proxmox host:
 
 - Code in `/opt/planner`, owned by the `planner` system user; database in `/var/lib/planner/planner.db`.
-- Config and secrets in `/etc/planner.env` (root, mode 600): `NODE_ENV`, `HOST=127.0.0.1`, `PORT`, `PUBLIC_URL`, `DATABASE_PATH`, `APP_PASSWORD`, `MCP_TOKEN`, `DEVICE_TOKEN`, `SESSION_SECRET`.
+- Config and secrets in `/etc/planner.env` (root, mode 600): `NODE_ENV`, `HOST=127.0.0.1`, `PORT`, `PUBLIC_URL`, `MCP_PUBLIC_URL`, `DATABASE_PATH`, `APP_PASSWORD`, `MCP_TOKEN`, `DEVICE_TOKEN`, `SESSION_SECRET`.
 - systemd unit from `deploy/planner.service`. Update with `/opt/planner/deploy/update.sh` (pull, build, restart).
 - Tailscale in the container, with two front doors:
-  - `https://<host>.<tailnet>.ts.net:8443`: the web app and `/api`, tailnet only (`tailscale serve --https=8443`). This is `PUBLIC_URL` and the address the iOS and macOS apps use.
-  - `https://<host>.<tailnet>.ts.net/mcp`: public through Tailscale Funnel on port 443, `/mcp` only, so claude.ai connectors (which call from Anthropic's cloud) can reach it. Every other path is 404 there, and `/mcp` requires `MCP_TOKEN`.
+  - `https://<host>.<tailnet>.ts.net:8443`: the web app and `/api`, tailnet only (`tailscale serve --https=8443`). This is `PUBLIC_URL`, the Google sign-in redirect and the address the iOS and macOS apps use.
+  - `https://<host>.<tailnet>.ts.net/mcp`: public through Tailscale Funnel on port 443, `/mcp` only, so claude.ai connectors (which call from Anthropic's cloud) can reach it. Every other path is 404 there (the app enforces this too), and `/mcp` needs a token. This is `MCP_PUBLIC_URL` (without the `/mcp`).
 - Nightly database copies in `/var/lib/planner/backups` (see [Backups and export](#backups-and-export)), plus a nightly `vzdump` snapshot of the container on the Proxmox host.
 
-To connect Claude: claude.ai → Customize → Connectors → Add custom connector, URL `https://<host>.<tailnet>.ts.net/mcp`, no sign-in, request header `Authorization: Bearer <MCP_TOKEN>`. It then works on the web and in the mobile apps.
+To connect Claude with a fixed token (works as is): claude.ai → Customize → Connectors → Add custom connector, URL `https://<host>.<tailnet>.ts.net/mcp`, no sign-in, request header `Authorization: Bearer <MCP_TOKEN>`. It then works on the web and in the mobile apps.
+
+To connect Claude by signing in instead (OAuth, with a choice of full or read-only access):
+
+1. In `/etc/planner.env`, set `MCP_PUBLIC_URL=https://<host>.<tailnet>.ts.net` (the Funnel address, no port, no `/mcp`), then restart: `systemctl restart planner`. Leave `PUBLIC_URL` as the `:8443` address.
+2. Publish the sign-in paths through the Funnel next to `/mcp`, mapped the same way as `/mcp` (`tailscale funnel status` shows how that one is set up), for example:
+   `tailscale funnel --bg --set-path /oauth http://127.0.0.1:<PORT>/oauth` and
+   `tailscale funnel --bg --set-path /.well-known http://127.0.0.1:<PORT>/.well-known`
+3. Check from outside the tailnet that `https://<host>.<tailnet>.ts.net/.well-known/oauth-authorization-server` returns JSON whose addresses start with the Funnel address.
+4. In claude.ai, remove the old connector (or edit it), add `https://<host>.<tailnet>.ts.net/mcp` with no header, and click Connect. Planner's page opens: enter your app password and choose the access. The connector then shows under Settings › Access in the web app, where it can be disconnected.
 
 ## How it is put together
 

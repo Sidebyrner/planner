@@ -4,6 +4,9 @@ import { Calendar } from './Calendar';
 import { EventDialog, ProjectsDialog, SettingsDialog, TaskDialog, type EventDraft } from './Dialogs';
 import { projectMap } from './projects';
 import { Tasks } from './Tasks';
+import { Today } from './Today';
+import { Inbox } from './Inbox';
+import { Insights } from './Insights';
 import { addDays, api, ApiError, fmtDay, fmtDuration, fmtMonth, fmtTime, fmtWhen, sameMonth, setZone, startOfDay, startOfWeek } from './util';
 
 function useDayCount(): number {
@@ -25,12 +28,17 @@ function describe(c: Captured, projectName?: string): string {
   if (c.dueAt) parts.push(`due ${fmtWhen(c.dueAt)}`);
   if (c.estimateMin) parts.push(fmtDuration(c.estimateMin));
   if (c.priority !== 2) parts.push(c.priority === 3 ? 'high priority' : 'low priority');
-  return parts.join(', ');
+  if (c.recurrence) parts.push(`repeats ${c.recurrence.freq}`);
+  if (c.showFrom) parts.push(`starts ${fmtWhen(c.showFrom, false)}`);
+  if (c.suggestedEstimateMin) parts.push(`about ${fmtDuration(c.suggestedEstimateMin)} (from past ones)`);
+  const text = parts.join(', ');
+  return c.didYouMean ? `${text}. No project #${c.newProject}: did you mean #${c.didYouMean}?` : text;
 }
 
 export function App() {
   const [auth, setAuth] = useState<'checking' | 'in' | 'out'>('checking');
   const [loginRequired, setLoginRequired] = useState(false);
+  const [mcpUrl, setMcpUrl] = useState<string | null>(null);
   const [state, setState] = useState<AppState | null>(null);
   const [notice, setNotice] = useState<{ text: string; bad?: boolean } | null>(null);
   const [anchor, setAnchor] = useState(() => startOfDay(new Date()));
@@ -41,6 +49,7 @@ export function App() {
   const [eventOpen, setEventOpen] = useState<EventDraft | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
+  const [view, setView] = useState<'plan' | 'today' | 'inbox' | 'insights'>('plan');
   const [busy, setBusy] = useState(false);
   const days = useDayCount();
 
@@ -67,6 +76,7 @@ export function App() {
     api('GET', '/me')
       .then((me) => {
         setLoginRequired(me.loginRequired);
+        setMcpUrl(me.mcpUrl ?? null);
         setAuth(me.signedIn ? 'in' : 'out');
       })
       .catch(fail);
@@ -140,10 +150,38 @@ export function App() {
       show(p.blocks[0].startAt);
     });
 
+  /** Time today for open tasks, as a proposal to review. */
+  const planToday = () =>
+    act(async () => {
+      const p = await api<ScheduleProposal>('POST', '/schedule/propose');
+      const tomorrow = addDays(startOfDay(new Date()), 1).getTime();
+      const today = p.blocks.filter((b) => Date.parse(b.startAt) < tomorrow);
+      if (!today.length) {
+        setNotice({ text: p.blocks.length ? `No free working time left today. The next is ${fmtWhen(p.blocks[0].startAt)}.` : 'Nothing to plan.' });
+        return;
+      }
+      setProposal({ ...p, blocks: today });
+      setView('plan');
+      show(today[0].startAt);
+    });
+
+  /** New time for an urgent task, moving less urgent blocks: shown as a proposal first. */
+  const makeRoom = (taskId: string) =>
+    act(async () => {
+      const p = await api<ScheduleProposal>('POST', '/schedule/make-room', { taskId });
+      if (!p.blocks.length) {
+        setNotice({ text: p.warnings?.[0] ?? 'Even moving other blocks, there is no room before it’s due.', bad: true });
+        return;
+      }
+      setProposal(p);
+      setView('plan');
+      show(p.blocks[0].startAt);
+    });
+
   const book = () =>
     act(async () => {
       const n = proposal!.blocks.length;
-      await api('POST', '/schedule/apply', { blocks: proposal!.blocks });
+      await api('POST', '/schedule/apply', { blocks: proposal!.blocks, release: proposal!.release?.map((r) => r.eventId) });
       setProposal(null);
       setNotice({ text: `Booked ${n} block${n > 1 ? 's' : ''}.` });
     });
@@ -224,6 +262,9 @@ export function App() {
             , shown dashed on the calendar.
             {lateCount > 0 && ` ${lateCount} would finish after the task is due.`}
             {proposal.unscheduled.length > 0 && ` ${proposal.unscheduled.length} task${proposal.unscheduled.length > 1 ? 's' : ''} did not fit.`}
+            {proposal.release?.length ? ` Moves ${proposal.release.map((r) => `“${r.title}”`).join(', ')} to new times.` : ''}
+            {proposal.unscheduled.filter((u) => u.reason).map((u) => ` ${u.reason}`).join('')}
+            {proposal.warnings?.map((w) => ` ${w}`).join('')}
           </p>
           <button className="btn" onClick={() => setProposal(null)}>
             Discard
@@ -234,6 +275,31 @@ export function App() {
         </div>
       )}
 
+      <nav className="views" aria-label="Section">
+        {(['plan', 'today', 'inbox', 'insights'] as const).map((v) => (
+          <button key={v} className={view === v ? 'is-on' : ''} aria-current={view === v ? 'page' : undefined} onClick={() => setView(v)}>
+            {v === 'plan' ? 'Plan' : v === 'today' ? 'Today' : v === 'inbox' ? 'Inbox' : 'Insights'}
+          </button>
+        ))}
+      </nav>
+
+      {view === 'today' && (
+        <Today
+          state={state}
+          projects={projects}
+          onMark={(b, outcome, finish) => act(() => api('POST', `/events/${b.id}/outcome`, { outcome, finish }).then((r: any) => r.replan?.blocks.length && setProposal(r.replan)))}
+          onExtend={(b) => act(() => api('PATCH', `/events/${b.id}`, { endAt: new Date(Date.parse(b.endAt) + 15 * 60_000).toISOString() }))}
+          onToggleTask={(t) => act(() => api('PATCH', `/tasks/${t.id}`, { status: 'done' }))}
+          onOpenTask={setTaskOpen}
+          onOpenEvent={setEventOpen}
+          onPlanToday={planToday}
+        />
+      )}
+      {view === 'inbox' && <Inbox gmail={state.gmail} onChanged={() => void reload()} onError={fail} />}
+      {view === 'insights' && <Insights onError={fail} />}
+
+      {view === 'plan' && (
+      <>
       <nav className="panes" aria-label="View">
         <button className={pane === 'calendar' ? 'is-on' : ''} onClick={() => setPane('calendar')}>
           Calendar
@@ -304,6 +370,8 @@ export function App() {
           />
         </section>
       </main>
+      </>
+      )}
 
       {taskOpen && (
         <TaskDialog
@@ -321,6 +389,12 @@ export function App() {
           onSchedule={async () => {
             setTaskOpen(null);
             await plan();
+          }}
+          tasks={state.tasks}
+          onMakeRoom={async () => {
+            const id = taskOpen.id;
+            setTaskOpen(null);
+            await makeRoom(id);
           }}
         />
       )}
@@ -341,6 +415,10 @@ export function App() {
             await actStrict(() => markBlock(eventOpen.id!, outcome));
             setEventOpen(null);
           }}
+          onIgnore={async (scope, ignore) => {
+            await actStrict(() => api('POST', `/events/${eventOpen.id}/ignore`, { scope, ignore }));
+            setEventOpen(null);
+          }}
         />
       )}
 
@@ -359,6 +437,7 @@ export function App() {
           google={state.google}
           gmail={state.gmail}
           canSignOut={loginRequired}
+          mcpUrl={mcpUrl}
           onClose={() => setSettingsOpen(false)}
           onSave={async (patch) => {
             await actStrict(() => api('PUT', '/settings', patch));
@@ -384,6 +463,8 @@ function Capture(props: {
   const [text, setText] = useState('');
   const [preview, setPreview] = useState<Captured | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The line a mistyped-looking #tag was refused for: Add again makes the new project. */
+  const [confirmNew, setConfirmNew] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -419,13 +500,19 @@ function Capture(props: {
     if (!value || busy) return;
     setBusy(true);
     try {
-      const r = await api('POST', '/capture', { text: value });
+      const r = await api('POST', '/capture', { text: value, ...(confirmNew === value ? { createProject: true } : {}) });
+      setConfirmNew(null);
       setText('');
       setPreview(null);
       props.onCaptured(`Added: ${describe(r.parsed, r.parsed.projectId ? props.projectName(r.parsed.projectId) : undefined)}.`);
       if (r.event) props.onShow(r.event.startAt);
     } catch (err) {
-      props.onError(err);
+      if (/Did you mean/.test((err as Error).message)) {
+        setConfirmNew(value);
+        props.onError(new Error(`${(err as Error).message.split(' Fix the tag')[0]} Fix the tag, or press Add again to make a new project.`));
+      } else {
+        props.onError(err);
+      }
     } finally {
       setBusy(false);
     }

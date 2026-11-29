@@ -115,14 +115,15 @@ final class AppModel {
     private(set) var engine: SyncEngine?
     private var started = false
 
-    init(calendarStore: CalendarStore? = nil, cache: PlannerCache? = nil) {
+    /// `offline` (tests): no saved server, token or Keychain, so nothing ever reaches a server.
+    init(calendarStore: CalendarStore? = nil, cache: PlannerCache? = nil, offline: Bool = false) {
         self.calendarStore = calendarStore ?? EventKitCalendarStore()
         // In the App Group, so the widget and share extension see the same state and outbox.
         self.cache = cache ?? SharedStore.cache()
-        self.serverURL = UserDefaults.standard.string(forKey: Keys.server) ?? ""
-        var storedToken = SharedCredentials.token ?? ""
+        self.serverURL = offline ? "" : UserDefaults.standard.string(forKey: Keys.server) ?? ""
+        var storedToken = offline ? "" : SharedCredentials.token ?? ""
         // Keep the shared copy of the address current for Siri and the widget.
-        if let saved = UserDefaults.standard.string(forKey: Keys.server), SharedCredentials.serverURL != saved {
+        if !offline, let saved = UserDefaults.standard.string(forKey: Keys.server), SharedCredentials.serverURL != saved {
             SharedCredentials.serverURL = saved
         }
         #if DEBUG
@@ -214,6 +215,12 @@ final class AppModel {
 
     /// Widgets, controls and the Live Activity follow the state the app shows.
     func publish() {
+        if let done = state?.routinesDone { Router.Flow.syncedDays.merge(done) { a, b in max(a, b) } }
+        if Router.Flow.onDone == nil {
+            Router.Flow.onDone = { [weak self] name, day in
+                Task { try? await self?.engine?.api.finishRoutine(name, day: day) }
+            }
+        }
         if let state { try? cache.saveState(state) }
         SharedStore.reloadWidgets()
         #if os(iOS)
@@ -369,27 +376,57 @@ final class AppModel {
         await perform { try await $0.deleteEvent(id: event.id) }
     }
 
-    func plan() async {
-        guard let api = engine?.api else { return }
+    /// What to plan: everything open, only what fits today, or chosen tasks.
+    enum PlanScope: Equatable {
+        case all
+        case today
+        case tasks([String])
+    }
+
+    /// The one way the app asks for a plan. Nothing is booked; errors show as an alert and
+    /// return nil. `.today` keeps only blocks that start before midnight.
+    func requestPlan(_ scope: PlanScope) async -> ScheduleProposal? {
+        guard let api = engine?.api else { return nil }
         do {
-            let proposal = try await api.proposeSchedule()
+            var proposal: ScheduleProposal
+            if case let .tasks(ids) = scope {
+                proposal = try await api.proposeSchedule(taskIds: ids)
+            } else {
+                proposal = try await api.proposeSchedule()
+            }
+            if scope == .today {
+                let end = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())) ?? Date()
+                let later = proposal.blocks.first { $0.startAt >= end }
+                proposal.blocks.removeAll { $0.startAt >= end }
+                if proposal.blocks.isEmpty, let later {
+                    actionError = "No free working time left today. The next slot Planner found is \(Format.relative(later.startAt))."
+                    return proposal
+                }
+            }
             if proposal.blocks.isEmpty {
-                self.proposal = nil
                 actionError = proposal.unscheduled.isEmpty
                     ? "Nothing to plan: every open task already has time booked."
                     : "No free time left in the planning window for: \(proposal.unscheduled.map(\.title).joined(separator: ", "))."
-            } else {
-                self.proposal = proposal
             }
+            return proposal
         } catch {
             actionError = error.localizedDescription
+            return nil
         }
+    }
+
+    func plan() async {
+        guard let proposal = await requestPlan(.all) else { return }
+        self.proposal = proposal.blocks.isEmpty ? nil : proposal
     }
 
     func book(_ blocks: [ProposedBlock]) async {
         guard !blocks.isEmpty else { return }
         let ids = Set(blocks.map(\.id))
-        if await perform({ _ = try await $0.applySchedule(blocks.map(BlockBooking.init)) }) {
+        // A make-room proposal gives up some booked blocks first; only the first booking does that.
+        let release = proposal?.release?.map(\.eventId) ?? []
+        if await perform({ _ = try await $0.applySchedule(blocks.map(BlockBooking.init), release: release) }) {
+            proposal?.release = nil
             discard(where: { ids.contains($0.id) })
         }
     }
@@ -647,19 +684,8 @@ final class AppModel {
     var todayProposal: [ProposedBlock] = []
 
     func planRestOfToday() async {
-        guard let api = engine?.api else { return }
-        do {
-            let proposal = try await api.proposeSchedule()
-            let end = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())) ?? Date()
-            todayProposal = proposal.blocks.filter { $0.startAt < end }
-            if todayProposal.isEmpty {
-                actionError = proposal.blocks.isEmpty
-                    ? "Nothing to plan: every open task already has time booked."
-                    : "No free working time left today. The next slot Planner found is \(Format.relative(proposal.blocks[0].startAt))."
-            }
-        } catch {
-            actionError = error.localizedDescription
-        }
+        guard let proposal = await requestPlan(.today) else { return }
+        todayProposal = proposal.blocks
     }
 
     func bookToday(_ blocks: [ProposedBlock]) async {

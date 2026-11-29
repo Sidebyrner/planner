@@ -27,3 +27,14 @@ jobs:
       - uses: actions/checkout@v4
       - run: swift test
         working-directory: apple/PlannerKit
+
+  app:
+    name: App logic (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen
+        working-directory: apple
+      - run: xcodebuild test -project Planner.xcodeproj -scheme Planner -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
+        working-directory: apple

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { checklistFromNotes } from '../shared/checklist';
-import { PROJECT_COLORS, type CalEvent, type ChecklistItem, type GmailStatus, type GoogleStatus, type Project, type ProjectColor, type Settings, type Task, type TimeWindow } from '../shared/types';
+import { PROJECT_COLORS, type CalEvent, type ChecklistItem, type GmailStatus, type GoogleStatus, type Project, type ProjectColor, type Recurrence, type Settings, type Task, type TimeWindow } from '../shared/types';
 import { projectLabel, projectStyle } from './projects';
-import { fmtWhen, fromLocalInput, toLocalInput } from './util';
+import { api, fmtWhen, fromLocalInput, toLocalInput } from './util';
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -56,12 +56,85 @@ function useSubmit(action: () => Promise<void>) {
 
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2));
 
+const WEEKDAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+/** Repeat: never, daily, on chosen weekdays, or on a day of the month, every n of them. */
+function RepeatFields({ value, onChange }: { value: Recurrence | null; onChange: (r: Recurrence | null) => void }) {
+  const freq = value?.freq ?? '';
+  const set = (patch: Partial<Recurrence>) => onChange({ ...(value ?? { freq: 'weekly' }), ...patch } as Recurrence);
+  return (
+    <div className="repeat">
+      <div className="row">
+        <label>
+          Repeats
+          <select
+            value={freq}
+            onChange={(e) => {
+              const f = e.target.value as Recurrence['freq'] | '';
+              onChange(f ? { freq: f, ...(value?.interval ? { interval: value.interval } : {}), ...(value?.leadTimeDays ? { leadTimeDays: value.leadTimeDays } : {}) } : null);
+            }}
+          >
+            <option value="">Never</option>
+            <option value="daily">Daily</option>
+            <option value="weekly">Weekly</option>
+            <option value="monthly">Monthly</option>
+          </select>
+        </label>
+        {value && (
+          <label>
+            Every
+            <input type="number" min={1} max={52} value={value.interval ?? 1} onChange={(e) => set({ interval: Number(e.target.value) > 1 ? Number(e.target.value) : undefined })} />
+          </label>
+        )}
+        {value && (
+          <label title="Keep the next one out of sight until this many days before it's due">
+            Show days before
+            <input type="number" min={0} max={60} value={value.leadTimeDays ?? 0} onChange={(e) => set({ leadTimeDays: Number(e.target.value) || undefined })} />
+          </label>
+        )}
+      </div>
+      {freq === 'weekly' && (
+        <div className="weekdays" role="group" aria-label="On these days">
+          {WEEKDAY_NAMES.map((d, i) => {
+            const on = value?.byDay?.includes(i + 1) ?? false;
+            return (
+              <label key={d} className="inline">
+                <input
+                  type="checkbox"
+                  checked={on}
+                  onChange={() => {
+                    const days = new Set(value?.byDay ?? []);
+                    if (on) days.delete(i + 1);
+                    else days.add(i + 1);
+                    set({ byDay: days.size ? [...days].sort() : undefined });
+                  }}
+                />
+                {d}
+              </label>
+            );
+          })}
+        </div>
+      )}
+      {freq === 'monthly' && (
+        <label>
+          On day of the month
+          <input type="number" min={1} max={31} value={value?.byMonthDay?.[0] ?? ''} placeholder="Same as the due date" onChange={(e) => set({ byMonthDay: e.target.value ? [Number(e.target.value)] : undefined })} />
+        </label>
+      )}
+    </div>
+  );
+}
+
 export function TaskDialog(props: {
   task: Task;
   projects: Project[];
+  /** Other open tasks, for "after". */
+  tasks: Task[];
   onSave: (patch: Partial<Task>) => Promise<void>;
   onDelete: () => Promise<void>;
   onSchedule: () => Promise<void>;
+  /** Find time before it's due by moving less urgent blocks (shown as a proposal first). */
+  onMakeRoom: () => Promise<void>;
   onClose: () => void;
 }) {
   const { task } = props;
@@ -76,6 +149,11 @@ export function TaskDialog(props: {
   const [waiting, setWaiting] = useState(task.status === 'waiting');
   const [waitingOn, setWaitingOn] = useState(task.waitingOn ?? '');
   const [followUp, setFollowUp] = useState(task.followUpAt ? toLocalInput(task.followUpAt) : '');
+  const [recurrence, setRecurrence] = useState<Recurrence | null>(task.recurrence);
+  const [pinned, setPinned] = useState(task.pinnedAt ? toLocalInput(task.pinnedAt) : '');
+  const [afterTaskId, setAfter] = useState(task.afterTaskId ?? '');
+  const [minChunk, setMinChunk] = useState(task.minChunkMin ?? 0);
+  const [noSplit, setNoSplit] = useState(task.noSplit);
   const listInNotes = checklistFromNotes(notes, newId).items.length > 0;
 
   const save = () =>
@@ -89,6 +167,11 @@ export function TaskDialog(props: {
       checklist,
       waitingOn: waitingOn.trim() || null,
       followUpAt: waiting && followUp ? fromLocalInput(followUp) : waiting ? null : task.followUpAt,
+      recurrence,
+      pinnedAt: pinned ? fromLocalInput(pinned) : null,
+      afterTaskId: afterTaskId || null,
+      minChunkMin: minChunk >= 15 ? minChunk : null,
+      noSplit,
       // Unticking "waiting" reopens the task; leave done tasks done.
       ...(waiting ? { status: 'waiting' as const } : task.status === 'waiting' ? { status: 'todo' as const } : {}),
     });
@@ -192,6 +275,43 @@ export function TaskDialog(props: {
           </div>
         </fieldset>
 
+        <fieldset className="schedule-fields">
+          <legend>
+            Scheduling
+            {task.actualMin > 0 && <span className="hint"> · {task.actualMin} min spent so far</span>}
+          </legend>
+          <RepeatFields value={recurrence} onChange={setRecurrence} />
+          <div className="row">
+            <label title="Do it at exactly this time; Plan books it there and nowhere else">
+              At exactly
+              <input type="datetime-local" value={pinned} onChange={(e) => setPinned(e.target.value)} />
+            </label>
+            <label title="Not scheduled until this task is done or has its time booked">
+              After
+              <select value={afterTaskId} onChange={(e) => setAfter(e.target.value)}>
+                <option value="">Any time</option>
+                {props.tasks
+                  .filter((t) => t.id !== task.id && t.status !== 'done')
+                  .map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </div>
+          <div className="row">
+            <label title="Smallest block worth booking for it">
+              Shortest block (minutes)
+              <input type="number" min={0} max={480} step={15} value={minChunk || ''} placeholder="30" onChange={(e) => setMinChunk(Number(e.target.value))} />
+            </label>
+            <label className="inline">
+              <input type="checkbox" checked={noSplit} onChange={(e) => setNoSplit(e.target.checked)} />
+              In one sitting (never split)
+            </label>
+          </div>
+        </fieldset>
+
         <fieldset className="waiting-fields">
           <label className="inline">
             <input type="checkbox" checked={waiting} onChange={(e) => setWaiting(e.target.checked)} disabled={task.status === 'done'} />
@@ -223,6 +343,17 @@ export function TaskDialog(props: {
             Delete task
           </button>
           <span className="spacer" />
+          {task.status === 'todo' && !waiting && due && (
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              title="Move less urgent blocks out of the way so this gets done before it's due"
+              onClick={() => run(async () => { await save(); await props.onMakeRoom(); })}
+            >
+              Make room
+            </button>
+          )}
           {task.status === 'todo' && !waiting && (
             <button type="button" className="btn" disabled={busy} onClick={() => run(async () => { await save(); await props.onSchedule(); })}>
               Save and find a time
@@ -250,6 +381,7 @@ export type EventDraft = {
   outcome?: CalEvent['outcome'];
   source: CalEvent['source'];
   allDay: boolean;
+  ignored?: boolean;
 };
 
 export function EventDialog(props: {
@@ -258,6 +390,8 @@ export function EventDialog(props: {
   onDelete: () => Promise<void>;
   /** How a task block went: done (finish its tasks), missed (find new time), or clear the mark. */
   onMark: (outcome: 'done' | 'missed' | 'clear') => Promise<void>;
+  /** Leave a calendar event (or its series) out of planning, or bring it back. */
+  onIgnore: (scope: 'event' | 'series', ignore: boolean) => Promise<void>;
   onClose: () => void;
 }) {
   const { event } = props;
@@ -307,6 +441,24 @@ export function EventDialog(props: {
           Notes
           <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </label>
+        {!isNew && !event.taskId && !event.taskIds?.length && (
+          <div className="row-btns">
+            {event.ignored ? (
+              <button type="button" className="btn" disabled={busy} onClick={() => run(() => props.onIgnore('event', false))}>
+                Count it when planning again
+              </button>
+            ) : (
+              <>
+                <button type="button" className="btn" disabled={busy} title="Plan tasks as if this event weren't there" onClick={() => run(() => props.onIgnore('event', true))}>
+                  Ignore when planning
+                </button>
+                <button type="button" className="btn" disabled={busy} title="Every event in this repeating series" onClick={() => run(() => props.onIgnore('series', true))}>
+                  Ignore the whole series
+                </button>
+              </>
+            )}
+          </div>
+        )}
         {error && <p className="form-error">{error}</p>}
         <footer>
           {!isNew && event.source !== 'device' && (
@@ -539,11 +691,156 @@ function ProjectForm(props: {
 
 // ---- settings
 
+type Range = TimeWindow & { mode?: 'deep' | 'quick' };
+
+/** Rows of days + from/until, for per-day working hours and for breaks. */
+function RangeRows({ label, rows, onChange, modes }: { label: string; rows: Range[]; onChange: (rows: Range[]) => void; modes?: boolean }) {
+  const set = (i: number, patch: Partial<Range>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <div className="ranges">
+      {rows.map((r, i) => (
+        <div key={i} className="range-row">
+          <div className="weekdays" role="group" aria-label={`${label} ${i + 1}: days`}>
+            {WEEKDAYS.map((d, k) => (
+              <label key={d} className="inline">
+                <input
+                  type="checkbox"
+                  checked={r.days.includes(k + 1)}
+                  onChange={() => set(i, { days: r.days.includes(k + 1) ? r.days.filter((x) => x !== k + 1) : [...r.days, k + 1].sort() })}
+                />
+                {d}
+              </label>
+            ))}
+          </div>
+          <input type="time" aria-label="From" value={r.start} onChange={(e) => set(i, { start: e.target.value })} required />
+          <input type="time" aria-label="Until" value={r.end} onChange={(e) => set(i, { end: e.target.value })} required />
+          {modes && (
+            <select aria-label="Kind of work" value={r.mode ?? ''} onChange={(e) => set(i, { mode: (e.target.value || undefined) as Range['mode'] })}>
+              <option value="">Any work</option>
+              <option value="deep">Long tasks</option>
+              <option value="quick">Short tasks</option>
+            </select>
+          )}
+          <button type="button" className="icon-btn" aria-label={`Remove ${label.toLowerCase()} ${i + 1}`} onClick={() => onChange(rows.filter((_, j) => j !== i))}>
+            ×
+          </button>
+        </div>
+      ))}
+      <button type="button" className="btn" onClick={() => onChange([...rows, { days: [1, 2, 3, 4, 5], start: '12:00', end: '13:00' }])}>
+        Add {label.toLowerCase()}
+      </button>
+    </div>
+  );
+}
+
+const words = (list: string[]) => list.join(', ');
+const unwords = (text: string) => text.split(',').map((w) => w.trim()).filter(Boolean);
+
+interface AccessToken { id: string; name: string; kind: 'device' | 'mcp'; scope: 'full' | 'read'; createdAt: string; lastUsedAt: string | null; oauthClient: string | null }
+interface AccessSession { id: string; createdAt: string; lastSeenAt: string; userAgent: string; ip: string; current: boolean }
+
+/** Who can get in: browser sessions, device tokens, agent tokens and connected connectors, each revocable. */
+function AccessSection() {
+  const [data, setData] = useState<{ sessions: AccessSession[]; tokens: AccessToken[] } | null>(null);
+  const [made, setMade] = useState<{ name: string; token: string } | null>(null);
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState<'device' | 'mcp-full' | 'mcp-read'>('device');
+  const [err, setErr] = useState<string | null>(null);
+  const load = () => api('GET', '/access').then(setData).catch((e) => setErr(e.message));
+  useEffect(() => {
+    void load();
+  }, []);
+  const create = async () => {
+    try {
+      const res = await api('POST', '/access/tokens', {
+        name: name.trim(),
+        kind: kind === 'device' ? 'device' : 'mcp',
+        scope: kind === 'mcp-read' ? 'read' : 'full',
+      });
+      setMade({ name: name.trim(), token: res.token });
+      setName('');
+      void load();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  const revoke = async (path: string) => {
+    await api('DELETE', path).catch((e) => setErr(e.message));
+    void load();
+  };
+  const browser = (ua: string) => (/iPhone|iPad/.test(ua) ? 'iPhone or iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : 'Browser');
+  if (!data) return <p className="hint">{err ?? 'Loading…'}</p>;
+  return (
+    <div className="access">
+      <h4>Signed-in browsers</h4>
+      <ul className="access-list">
+        {data.sessions.map((s) => (
+          <li key={s.id}>
+            <span>
+              {browser(s.userAgent)} {s.current && <b>(this one)</b>}
+              <small> · last used {fmtWhen(s.lastSeenAt)}</small>
+            </span>
+            {!s.current && (
+              <button type="button" className="btn" onClick={() => revoke(`/access/sessions/${s.id}`)}>
+                Sign out
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <h4>Devices, agents and connectors</h4>
+      <ul className="access-list">
+        {data.tokens.length === 0 && <li className="hint">None yet. The apps can also use the server's DEVICE_TOKEN, and agents its MCP_TOKEN.</li>}
+        {data.tokens.map((t) => (
+          <li key={t.id}>
+            <span>
+              {t.name} <small>· {t.kind === 'device' ? 'app' : t.oauthClient ? 'connector' : 'agent'}{t.scope === 'read' ? ', read only' : ''} · {t.lastUsedAt ? `last used ${fmtWhen(t.lastUsedAt)}` : 'not used yet'}</small>
+            </span>
+            <button type="button" className="btn btn-danger" onClick={() => revoke(`/access/tokens/${t.id}`)}>
+              {t.oauthClient ? 'Disconnect' : 'Revoke'}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {made && (
+        <div className="notice" role="status">
+          <span>
+            Token for {made.name}, shown once: <code>{made.token}</code>
+          </span>
+          <button type="button" className="btn" onClick={() => navigator.clipboard.writeText(made.token)}>
+            Copy
+          </button>
+        </div>
+      )}
+      <div className="row">
+        <label>
+          New token for
+          <input value={name} placeholder="Connor's iPhone" onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label>
+          Kind
+          <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+            <option value="device">iPhone or Mac app</option>
+            <option value="mcp-full">Agent (read and change)</option>
+            <option value="mcp-read">Agent (read only)</option>
+          </select>
+        </label>
+      </div>
+      <button type="button" className="btn" disabled={!name.trim()} onClick={create}>
+        Create token
+      </button>
+      {err && <p className="form-error">{err}</p>}
+    </div>
+  );
+}
+
 export function SettingsDialog(props: {
   settings: Settings;
   google: GoogleStatus;
   gmail: GmailStatus;
   canSignOut: boolean;
+  /** The public /mcp address (MCP_PUBLIC_URL), when the server knows it. */
+  mcpUrl: string | null;
   onSave: (patch: Partial<Settings>) => Promise<void>;
   onSync: () => Promise<void>;
   onDisconnect: () => Promise<void>;
@@ -557,7 +854,7 @@ export function SettingsDialog(props: {
   const [copied, setCopied] = useState(false);
   const { busy, error, run, onSubmit } = useSubmit(() => props.onSave({ ...s, timezoneConfirmed: true }));
   const zones: string[] = (Intl as any).supportedValuesOf?.('timeZone') ?? [];
-  const mcpUrl = `${location.origin}/mcp`;
+  const mcpUrl = props.mcpUrl ?? `${location.origin}/mcp`;
   const toggleDay = (d: number) =>
     setS({ ...s, workDays: s.workDays.includes(d) ? s.workDays.filter((x) => x !== d) : [...s.workDays, d].sort() });
 
@@ -566,6 +863,20 @@ export function SettingsDialog(props: {
       <form onSubmit={onSubmit}>
         <h3>Working hours</h3>
         <p className="hint">Planner only proposes task blocks inside these hours.</p>
+        <label className="inline">
+          <input
+            type="checkbox"
+            checked={s.workHours.length > 0}
+            onChange={(e) =>
+              setS({ ...s, workHours: e.target.checked ? [{ days: s.workDays, start: s.workStart, end: s.workEnd }] : [] })
+            }
+          />
+          Different hours on different days
+        </label>
+        {s.workHours.length > 0 ? (
+          <RangeRows label="Hours" rows={s.workHours} modes onChange={(workHours) => setS({ ...s, workHours })} />
+        ) : (
+        <>
         <div className="row">
           <label>
             From
@@ -585,6 +896,27 @@ export function SettingsDialog(props: {
             </label>
           ))}
         </fieldset>
+        </>
+        )}
+        <h4>Breaks</h4>
+        <p className="hint">Kept free inside working hours, like lunch.</p>
+        <RangeRows label="Break" rows={s.breaks} onChange={(breaks) => setS({ ...s, breaks })} />
+        <div className="row">
+          <label>
+            Most task time in a day (hours; 0 = no limit)
+            <input type="number" min={0} max={24} step={0.5} value={s.dailyCapMin / 60} onChange={(e) => setS({ ...s, dailyCapMin: Math.round(Number(e.target.value) * 60) })} />
+          </label>
+        </div>
+        <div className="row">
+          <label title="Events with these words in the title always block time, even all-day ones (a shift)">
+            Always busy (words in the title, comma separated)
+            <input value={words(s.busyMatch)} placeholder="shift, travel" onChange={(e) => setS({ ...s, busyMatch: unwords(e.target.value) })} />
+          </label>
+          <label title="Events with these words in the title are ignored when planning">
+            Ignore when planning
+            <input value={words(s.ignoreMatch)} placeholder="reminder, tentative" onChange={(e) => setS({ ...s, ignoreMatch: unwords(e.target.value) })} />
+          </label>
+        </div>
         <div className="row">
           <label>
             Longest single block (minutes)
@@ -680,7 +1012,10 @@ export function SettingsDialog(props: {
         {gmail.error && <p className="form-error">{gmail.error}</p>}
 
         <h3>Agents</h3>
-        <p className="hint">Point Claude or any MCP client at this address, sending your MCP token as a bearer token.</p>
+        <p className="hint">
+          Add this address as a connector in Claude (Settings › Connectors): it signs in here with your Planner password, and you
+          choose full or read-only access. Other MCP clients can send an agent token (below) as a bearer token.
+        </p>
         <div className="copy-row">
           <code>{mcpUrl}</code>
           <button
@@ -691,6 +1026,9 @@ export function SettingsDialog(props: {
             {copied ? 'Copied' : 'Copy address'}
           </button>
         </div>
+
+        <h3>Access</h3>
+        <AccessSection />
 
         <h3>Your data</h3>
         <p className="hint">

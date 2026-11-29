@@ -10,6 +10,9 @@ const port = Number(env.PORT ?? 8787);
 // Unset listens on every interface. Behind a local proxy (tailscale serve), set HOST=127.0.0.1.
 const host = env.HOST || undefined;
 const publicUrl = (env.PUBLIC_URL ?? `http://localhost:${port}`).replace(/\/$/, '');
+// Where agents and connectors reach /mcp, when that differs from where the app and its apps
+// reach it (a public Tailscale Funnel address next to a tailnet-only PUBLIC_URL).
+const mcpPublicUrl = (env.MCP_PUBLIC_URL || publicUrl).replace(/\/$/, '');
 const dbPath = resolve(env.DATABASE_PATH ?? './data/planner.db');
 
 if (production) {
@@ -34,7 +37,10 @@ const { app, planner, watcher } = createApp({
     deviceToken: env.DEVICE_TOKEN,
     secret: env.SESSION_SECRET ?? randomToken(),
     secureCookies: publicUrl.startsWith('https://'),
+    mcpPublicUrl,
   },
+  // Without a fixed SESSION_SECRET the key would change every restart, so tokens stay as they are.
+  tokenSecret: env.SESSION_SECRET,
   google: {
     clientId: env.GOOGLE_CLIENT_ID,
     clientSecret: env.GOOGLE_CLIENT_SECRET,
@@ -74,7 +80,7 @@ setInterval(runBackup, 60 * 60 * 1000).unref();
 
 const onListening = () => {
   console.log(`Planner running at ${publicUrl} (listening on ${host ?? 'all interfaces'}:${port})`);
-  console.log(`MCP endpoint: ${publicUrl}/mcp`);
+  console.log(`MCP endpoint: ${mcpPublicUrl}/mcp`);
   console.log(`Daily backups in ${backup.dir} (keeping ${backup.keep}).`);
   if (watcher) console.log('Sending block.started to WEBHOOK_URL as task blocks begin.');
   if (!env.APP_PASSWORD) console.log('No APP_PASSWORD set: the app is open to anyone who can reach this port.');

@@ -73,10 +73,35 @@ final class Router {
 
         private var doneKey: String { "routine.\(rawValue).lastDone" }
 
-        /// When this routine was last finished on this device.
-        var lastDone: Date? { UserDefaults.standard.object(forKey: doneKey) as? Date }
+        /// The day it was last finished on any device (from the server, kept here too so it
+        /// works offline), as noon that day.
+        var lastDone: Date? {
+            let local = UserDefaults.standard.object(forKey: doneKey) as? Date
+            let synced = Self.syncedDays[rawValue].flatMap(Self.noon)
+            return [local, synced].compactMap { $0 }.max()
+        }
 
-        func markDone(_ date: Date = Date()) { UserDefaults.standard.set(date, forKey: doneKey) }
+        func markDone(_ date: Date = Date()) {
+            UserDefaults.standard.set(date, forKey: doneKey)
+            Self.syncedDays[rawValue] = Self.ymd(date)
+            Self.onDone?(rawValue, Self.ymd(date))
+        }
+
+        /// What the server says each routine was last finished on (AppState.routinesDone).
+        nonisolated(unsafe) static var syncedDays: [String: String] = [:]
+        /// Tells the server, so other devices know (set by the app).
+        nonisolated(unsafe) static var onDone: ((String, String) -> Void)?
+
+        static func ymd(_ date: Date) -> String {
+            let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+            return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+        }
+
+        static func noon(_ ymd: String) -> Date? {
+            let p = ymd.split(separator: "-").compactMap { Int($0) }
+            guard p.count == 3 else { return nil }
+            return Calendar.current.date(from: DateComponents(year: p[0], month: p[1], day: p[2], hour: 12))
+        }
 
         /// Finished today, or this week for the weekly review.
         func isDone(now: Date = Date()) -> Bool {
