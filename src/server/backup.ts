@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Store } from './store.js';
 
@@ -49,13 +49,15 @@ export function lastBackupAt(dir: string): Date | null {
  * WAL mode, unlike copying the file), then keep only the newest `keep` copies.
  */
 export function backupDatabase(store: Store, config: BackupConfig, now = new Date()): BackupResult {
-  mkdirSync(config.dir, { recursive: true });
+  // A copy holds everything, Google and Gmail refresh tokens included: owner only.
+  mkdirSync(config.dir, { recursive: true, mode: 0o700 });
   const base = `planner-${stamp(now)}`;
   const taken = new Set(listBackups(config.dir));
   let file = `${base}.db`;
   for (let i = 2; taken.has(file); i++) file = `${base}-${i}.db`;
   const path = join(config.dir, file);
   store.db.prepare('VACUUM INTO ?').run(path);
+  chmodSync(path, 0o600);
 
   const all = listBackups(config.dir);
   const deleted = all.slice(0, Math.max(0, all.length - Math.max(1, config.keep)));
