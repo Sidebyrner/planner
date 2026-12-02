@@ -1,5 +1,6 @@
 import PlannerKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Day, week (Mac and iPad), month and agenda views. Proposed blocks are dashed;
 /// everything Planner owns is coloured by project. Tick a task block to mark it done (and finish
@@ -89,8 +90,9 @@ struct CalendarView: View {
                 onTapProposed: { selectedProposal = $0 },
                 onTapEvent: { selectedEvent = $0 },
                 onMark: { event, outcome, finish in Task { await model.mark(event, outcome, finish: finish) } },
-                onMove: { event, start in Task { await model.move(event, to: start) } },
-                onResize: { event, end in Task { await model.setEnd(event, end) } },
+                // The Now versions move the block on screen in the same frame as the drop.
+                onMove: { event, start in model.moveNow(event, to: start) },
+                onResize: { event, end in model.setEndNow(event, end) },
                 onCreate: { start, minutes in router.open(.newEvent(start: start, minutes: minutes)) },
                 onDropText: { items, start in Task { await model.addDropped(items, at: start) } }
             )
@@ -414,6 +416,9 @@ struct ScheduleGrid: View {
                         }
                     }
                     .frame(height: hourHeight * 24)
+                    // Drags are measured here, not on the block being dragged: the block moves
+                    // as it's dragged, and measuring against itself made it shake.
+                    .coordinateSpace(.named(DayColumn.space))
                 }
                 .onAppear { proxy.scrollTo(scrollToHour, anchor: .top) }
             }
@@ -550,11 +555,23 @@ private struct DayColumn: View {
     let columnIndex: Int
     let columnCount: Int
 
-    @State private var dragging: (id: String, offset: CGSize)?
+    /// The coordinate space (the whole grid) drags are measured in.
+    static let space = "dayGrid"
+
+    /// A block being moved: which item, and the whole days and 15-minute steps it has moved.
+    @State private var dragging: Shift?
     /// A bottom edge being dragged: which item, and how many minutes added (or taken off).
     @State private var resizing: (id: String, minutes: Int)?
     /// A new event being dragged out on empty space, as minutes from midnight.
     @State private var creating: (from: Int, to: Int)?
+    /// Where a task or text dragged over the column would land, as minutes from midnight.
+    @State private var dropAt: Int?
+
+    struct Shift: Equatable {
+        var id: String
+        var days: Int
+        var minutes: Int
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -569,12 +586,12 @@ private struct DayColumn: View {
                 }
                 .contentShape(Rectangle())
                 .gesture(createGesture)
-                .dropDestination(for: String.self) { items, location in
-                    let start = Calendar.current.date(byAdding: .minute, value: minutes(at: location.y), to: day) ?? day
+                .onDrop(of: TimeDrop.types, delegate: TimeDrop(hover: $dropAt, minutesAt: minutes(at:)) { items, minutes in
+                    let start = Calendar.current.date(byAdding: .minute, value: minutes, to: day) ?? day
                     onDropText(items, start)
-                    return !items.isEmpty
-                }
+                })
                 .accessibilityHidden(true)
+                if let dropAt { dropMarker(at: dropAt, width: geo.size.width) }
                 if let creating {
                     let from = min(creating.from, creating.to), to = max(creating.from, creating.to)
                     RoundedRectangle(cornerRadius: 6)
@@ -590,18 +607,50 @@ private struct DayColumn: View {
                 if Calendar.current.isDateInToday(day) { nowLine }
                 ForEach(items) { placed in
                     let width = (geo.size.width - 4) / CGFloat(placed.lanes)
-                    let offset = dragging?.id == placed.id ? dragging!.offset : .zero
-                    let extra = resizing?.id == placed.id ? CGFloat(resizing!.minutes) / 60 * hourHeight : 0
-                    let h = max(height(placed.item) + extra, 18)
-                    block(placed.item, columnWidth: geo.size.width, roomForCheck: h >= 24 && width >= 90)
+                    let shift = dragging?.id == placed.id ? dragging : nil
+                    let offset = CGSize(
+                        width: CGFloat(shift?.days ?? 0) * geo.size.width,
+                        height: CGFloat(shift?.minutes ?? 0) / 60 * hourHeight
+                    )
+                    let added = resizing?.id == placed.id ? resizing!.minutes : 0
+                    let h = max(height(placed.item) + CGFloat(added) / 60 * hourHeight, 18)
+                    block(placed.item, columnWidth: geo.size.width, roomForCheck: h >= 24 && width >= 90, shift: shift, added: added)
                         .frame(width: max(width - 2, 0), height: h)
+                        .shadow(color: .black.opacity(shift != nil ? 0.18 : 0), radius: 6, y: 3)
                         .offset(x: 2 + CGFloat(placed.lane) * width + offset.width, y: y(placed.item.start) + offset.height)
-                        .zIndex(dragging?.id == placed.id ? 1 : 0)
+                        .zIndex(shift != nil ? 1 : 0)
                 }
             }
+            // Glide between 15-minute steps instead of jumping. On drop the offset goes back to
+            // zero in the same frame the block moves to its new time, so it stays put.
+            .animation(.snappy(duration: 0.14), value: dragging)
+            .animation(.snappy(duration: 0.14), value: resizing?.minutes)
+            .animation(.snappy(duration: 0.12), value: dropAt)
         }
         .frame(maxWidth: .infinity)
         .zIndex(dragging != nil ? 1 : 0)
+        .sensoryFeedback(.selection, trigger: dragging)
+        .sensoryFeedback(.selection, trigger: resizing?.minutes)
+    }
+
+    /// A line and time where a dragged task or text will land.
+    private func dropMarker(at minutes: Int, width: CGFloat) -> some View {
+        let start = Calendar.current.date(byAdding: .minute, value: minutes, to: day) ?? day
+        return ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.accentColor.opacity(0.12))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3])))
+                .frame(width: max(width - 4, 0), height: hourHeight / 2)
+            Text(Format.time(start))
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Color.accentColor, in: Capsule())
+                .padding(4)
+        }
+        .offset(x: 2, y: CGFloat(minutes) / 60 * hourHeight)
+        .allowsHitTesting(false)
     }
 
     private var nowLine: some View {
@@ -636,7 +685,7 @@ private struct DayColumn: View {
     /// Drag on empty space (Mac) or press and hold then drag (iPhone) to make an event there.
     private var createGesture: some Gesture {
         #if os(macOS)
-        DragGesture(minimumDistance: 4)
+        DragGesture(minimumDistance: 4, coordinateSpace: .local)
             .onChanged { value in creating = (minutes(at: value.startLocation.y), minutes(at: value.location.y)) }
             .onEnded { _ in finishCreating() }
         #else
@@ -661,11 +710,12 @@ private struct DayColumn: View {
             .onHover { inside in inside ? NSCursor.resizeUpDown.push() : NSCursor.pop() }
             #endif
             .highPriorityGesture(
-                DragGesture(minimumDistance: 2)
+                DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.space))
                     .onChanged { value in
                         let length = Int(e.endAt.timeIntervalSince(e.startAt) / 60)
                         let delta = Int((value.translation.height / hourHeight * 60 / 15).rounded()) * 15
-                        resizing = (id, max(delta, 15 - length))
+                        let minutes = max(delta, 15 - length)
+                        if resizing?.id != id || resizing?.minutes != minutes { resizing = (id, minutes) }
                     }
                     .onEnded { _ in
                         guard let r = resizing else { return }
@@ -679,12 +729,12 @@ private struct DayColumn: View {
     /// Mac: drag right away. iPhone: press and hold first, so scrolling still works.
     private func moveGesture(_ e: CalEvent, columnWidth: CGFloat) -> some Gesture {
         #if os(macOS)
-        DragGesture(minimumDistance: 4)
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.space))
             .onChanged { value in track(e, value.translation, columnWidth) }
             .onEnded { value in drop(e, value.translation, columnWidth) }
         #else
         LongPressGesture(minimumDuration: 0.35)
-            .sequenced(before: DragGesture(minimumDistance: 0))
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space)))
             .onChanged { value in
                 if case .second(true, let drag?) = value { track(e, drag.translation, columnWidth) }
             }
@@ -696,7 +746,9 @@ private struct DayColumn: View {
 
     private func track(_ e: CalEvent, _ translation: CGSize, _ columnWidth: CGFloat) {
         let s = snapped(translation, columnWidth: columnWidth)
-        dragging = ("e:\(e.id)", CGSize(width: CGFloat(s.days) * columnWidth, height: CGFloat(s.minutes) / 60 * hourHeight))
+        let shift = Shift(id: "e:\(e.id)", days: s.days, minutes: s.minutes)
+        // Only when it lands on a new step, so the view isn't rebuilt on every pixel.
+        if shift != dragging { dragging = shift }
     }
 
     private func drop(_ e: CalEvent, _ translation: CGSize, _ columnWidth: CGFloat) {
@@ -714,7 +766,7 @@ private struct DayColumn: View {
     }
 
     @ViewBuilder
-    private func block(_ item: GridItemModel, columnWidth: CGFloat, roomForCheck: Bool) -> some View {
+    private func block(_ item: GridItemModel, columnWidth: CGFloat, roomForCheck: Bool, shift: Shift? = nil, added: Int = 0) -> some View {
         switch item.kind {
         case .proposed(let p):
             let tint = project(p.projectId).tint
@@ -739,7 +791,10 @@ private struct DayColumn: View {
             ].compactMap { $0 }
             let view = HStack(alignment: .top, spacing: 0) {
                 if checkable && roomForCheck { checkbox(e, tint: tint) }
-                label(e.title, start: e.startAt, end: e.endAt, caption: caption.isEmpty ? nil : caption.joined(separator: " · "), struck: e.outcome == .done)
+                // While it's being moved or stretched, show the time it will have.
+                let moved = shift.map { Calendar.current.date(byAdding: .day, value: $0.days, to: e.startAt)?.addingTimeInterval(Double($0.minutes) * 60) ?? e.startAt } ?? e.startAt
+                let end = moved.addingTimeInterval(e.endAt.timeIntervalSince(e.startAt) + Double(added) * 60)
+                label(e.title, start: moved, end: end, caption: caption.isEmpty ? nil : caption.joined(separator: " · "), struck: e.outcome == .done)
             }
                 .background(tint.opacity(e.isTaskBlock ? 0.28 : 0.16), in: RoundedRectangle(cornerRadius: 6))
                 .overlay(alignment: .leading) {
@@ -822,5 +877,53 @@ private struct DayColumn: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// Text, links and Planner tasks dragged onto a day column. Tracks where they'd land so the
+/// column can show it, and hands over what was dropped with the time, in 15-minute steps.
+private struct TimeDrop: DropDelegate {
+    static let types: [UTType] = [.plainText, .url]
+
+    @Binding var hover: Int?
+    let minutesAt: (CGFloat) -> Int
+    let onDrop: ([String], Int) -> Void
+
+    /// Starts no later than 23:45.
+    private func minutes(_ info: DropInfo) -> Int { min(minutesAt(info.location.y), 24 * 60 - 15) }
+
+    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: Self.types) }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let m = minutes(info)
+        if hover != m { hover = m }
+        return DropProposal(operation: .copy)
+    }
+
+    func dropExited(info: DropInfo) { hover = nil }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let at = minutes(info)
+        hover = nil
+        let providers = info.itemProviders(for: Self.types)
+        guard !providers.isEmpty else { return false }
+        Task { @MainActor in
+            var items: [String] = []
+            for provider in providers {
+                if let text = await Self.load(String.self, from: provider) {
+                    items.append(text)
+                } else if let url = await Self.load(URL.self, from: provider) {
+                    items.append(url.absoluteString)
+                }
+            }
+            if !items.isEmpty { onDrop(items, at) }
+        }
+        return true
+    }
+
+    private static func load<T: Transferable & Sendable>(_ type: T.Type, from provider: NSItemProvider) async -> T? {
+        return await withCheckedContinuation { continuation in
+            _ = provider.loadTransferable(type: type) { continuation.resume(returning: try? $0.get()) }
+        }
     }
 }

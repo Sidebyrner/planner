@@ -577,16 +577,47 @@ final class AppModel {
 
     /// Move a Planner event or block to a new start, keeping its length.
     func move(_ event: CalEvent, to start: Date) async {
-        guard !event.isReadOnly else { return }
-        let length = event.endAt.timeIntervalSince(event.startAt)
-        await perform { _ = try await $0.updateEvent(id: event.id, EventPatch(startAt: start, endAt: start.addingTimeInterval(length))) }
+        await moveNow(event, to: start).value
+    }
+
+    /// Moves it on screen at once, in the caller's transaction (so a dropped block never jumps
+    /// back while the server saves), then saves. Puts it back if saving fails.
+    @discardableResult
+    func moveNow(_ event: CalEvent, to start: Date) -> Task<Void, Never> {
+        guard !event.isReadOnly else { return Task {} }
+        let end = start.addingTimeInterval(event.endAt.timeIntervalSince(event.startAt))
+        let undo = applyLocally(event.id) { $0.startAt = start; $0.endAt = end }
+        return Task {
+            if !(await perform { _ = try await $0.updateEvent(id: event.id, EventPatch(startAt: start, endAt: end)) }) { undo() }
+        }
     }
 
     /// Change when an event ends (dragging its bottom edge), keeping at least 15 minutes.
     func setEnd(_ event: CalEvent, _ end: Date) async {
-        guard !event.isReadOnly else { return }
+        await setEndNow(event, end).value
+    }
+
+    /// Like `moveNow`, for the end time.
+    @discardableResult
+    func setEndNow(_ event: CalEvent, _ end: Date) -> Task<Void, Never> {
+        guard !event.isReadOnly else { return Task {} }
         let end = max(end, event.startAt.addingTimeInterval(15 * 60))
-        await perform { _ = try await $0.updateEvent(id: event.id, EventPatch(endAt: end)) }
+        let undo = applyLocally(event.id) { $0.endAt = end }
+        return Task {
+            if !(await perform { _ = try await $0.updateEvent(id: event.id, EventPatch(endAt: end)) }) { undo() }
+        }
+    }
+
+    /// Changes an event in the local state straight away. Returns a way to put it back.
+    private func applyLocally(_ id: String, _ change: (inout CalEvent) -> Void) -> () -> Void {
+        guard let index = state?.events.firstIndex(where: { $0.id == id }), var event = state?.events[index] else { return {} }
+        let old = event
+        change(&event)
+        state?.events[index] = event
+        return { [weak self] in
+            guard let i = self?.state?.events.firstIndex(where: { $0.id == id }) else { return }
+            self?.state?.events[i] = old
+        }
     }
 
     var waitingTasks: [PlannerTask] {
