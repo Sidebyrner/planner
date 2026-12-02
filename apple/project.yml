@@ -45,6 +45,11 @@ targets:
       path: Planner/Info.plist
       properties:
         CFBundleDisplayName: Planner
+        # From MARKETING_VERSION / CURRENT_PROJECT_VERSION (scripts/install-mac.sh stamps the build number).
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Only HTTPS to your own server, so TestFlight needn't ask about export compliance each upload.
+        ITSAppUsesNonExemptEncryption: false
         # Keychain group shared with the widget (see Shared/Keychain.swift).
         PlannerKeychainGroup: $(AppIdentifierPrefix)com.sidebyrner.planner.shared
         PlannerAppGroup: $(PLANNER_APP_GROUP)
@@ -138,6 +143,9 @@ targets:
       path: PlannerWidget/Info.plist
       properties:
         CFBundleDisplayName: Planner
+        # From MARKETING_VERSION / CURRENT_PROJECT_VERSION; must match the app's.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         PlannerKeychainGroup: $(AppIdentifierPrefix)com.sidebyrner.planner.shared
         PlannerAppGroup: $(PLANNER_APP_GROUP)
         NSExtension:
@@ -169,6 +177,9 @@ targets:
       path: PlannerShare/Info.plist
       properties:
         CFBundleDisplayName: Planner
+        # From MARKETING_VERSION / CURRENT_PROJECT_VERSION; must match the app's.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         PlannerKeychainGroup: $(AppIdentifierPrefix)com.sidebyrner.planner.shared
         PlannerAppGroup: $(PLANNER_APP_GROUP)
         NSExtension:
