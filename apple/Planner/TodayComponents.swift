@@ -469,7 +469,30 @@ struct ChoreRow: View {
             }
             .buttonStyle(.plain)
         }
+        #if os(macOS)
+        // Drag onto the calendar beside it to book the task at that time.
+        .draggable(PlannerLink.task(task.id).url.absoluteString) { dragPreview }
+        .help("Drag onto the calendar to book time for it")
+        #endif
     }
+
+    #if os(macOS)
+    private var dragPreview: some View {
+        let tint = model.project(id: task.projectId).tint
+        return HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 1.5).fill(tint).frame(width: 3, height: 28)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(task.title).font(.callout.weight(.semibold)).lineLimit(2)
+                Text("~\(Format.duration(max(model.remainingMinutes(task), 15)))").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: 260, alignment: .leading)
+        .background(tint.opacity(0.22), in: RoundedRectangle(cornerRadius: 8))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+    }
+    #endif
 }
 
 // MARK: - Follow-ups
@@ -636,17 +659,58 @@ struct BlockReviewRow: View {
     @State private var working = false
 
     var body: some View {
-        let project = model.projectFor(block)
-        HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 2).fill(project.tint).frame(width: 4, height: 34)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(block.title).font(.body.weight(.medium)).lineLimit(1)
-                Text("\(Format.relative(block.startAt))–\(Format.time(block.endAt))").font(.caption).foregroundStyle(.secondary)
+        let tint = model.projectFor(block).tint
+        // One row when the whole title fits beside the buttons; otherwise the title wraps in
+        // full and the buttons go underneath. Never cut the title off.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                bar(tint).frame(height: 34)
+                details(wrap: false)
+                Spacer(minLength: 4)
+                actions
             }
-            Spacer(minLength: 4)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
+                    bar(tint)
+                    details(wrap: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    actions
+                }
+            }
+        }
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+    }
+
+    private func bar(_ tint: Color) -> some View {
+        // Stretches to the title's height inside the wrapped layout's fixed-size row.
+        RoundedRectangle(cornerRadius: 2).fill(tint).frame(width: 4).frame(maxHeight: .infinity)
+    }
+
+    /// Title and time. `wrap: false` keeps the title on one line at its full width, so the
+    /// one-row layout is only picked when it really fits.
+    private func details(wrap: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(block.title)
+                .font(.body.weight(.medium))
+                .fixedSize(horizontal: !wrap, vertical: wrap)
+            Text("\(Format.relative(block.startAt))–\(Format.time(block.endAt))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: !wrap, vertical: wrap)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        Group {
             if let outcome = block.outcome {
                 Label(outcome == .done ? "Done" : "Missed", systemImage: outcome == .done ? "checkmark.circle.fill" : "arrow.uturn.backward.circle")
-                    .font(.caption.weight(.semibold))
                     .foregroundStyle(outcome == .done ? .green : .orange)
             } else if working {
                 ProgressView()
@@ -659,9 +723,8 @@ struct BlockReviewRow: View {
                     .tint(.green)
             }
         }
-        .buttonBorderShape(.capsule)
-        .controlSize(.small)
         .font(.caption.weight(.semibold))
+        .fixedSize()
     }
 
     private func mark(_ outcome: BlockOutcome) {
