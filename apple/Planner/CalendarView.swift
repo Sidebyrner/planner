@@ -621,14 +621,13 @@ private struct DayColumn: View {
                         .zIndex(shift != nil ? 1 : 0)
                 }
             }
-            // Glide between 15-minute steps instead of jumping. On drop the offset goes back to
-            // zero in the same frame the block moves to its new time, so it stays put.
-            .animation(.snappy(duration: 0.14), value: dragging)
-            .animation(.snappy(duration: 0.14), value: resizing?.minutes)
-            .animation(.snappy(duration: 0.12), value: dropAt)
+            // No animation while dragging: easing between steps made the block trail the pointer.
+            // On drop the offset goes back to zero in the same frame the block moves to its new
+            // time, so it stays put.
         }
         .frame(maxWidth: .infinity)
         .zIndex(dragging != nil ? 1 : 0)
+        .onChange(of: items.map(\.id)) { dropAt = nil }
         .sensoryFeedback(.selection, trigger: dragging)
         .sensoryFeedback(.selection, trigger: resizing?.minutes)
     }
@@ -905,6 +904,10 @@ private struct TimeDrop: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         let at = minutes(info)
         hover = nil
+        // The Mac can send one more drag update after the drop, which put the marker back
+        // and left it there. Clear it again once the drag session has finished.
+        let hover = $hover
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { hover.wrappedValue = nil }
         let providers = info.itemProviders(for: Self.types)
         guard !providers.isEmpty else { return false }
         Task { @MainActor in
