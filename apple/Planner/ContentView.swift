@@ -81,7 +81,6 @@ struct ContentView: View {
             tab(.tasks) { TaskListView() }
             tab(.projects) { ProjectsHomeView() }
         }
-        .environment(dock)
         // The add dock, then the tab bar. Inside a conversation both step aside for its reply
         // field; with the keyboard up the bar hides and the dock rides above the keyboard.
         .overlay(alignment: .bottom) {
@@ -96,9 +95,10 @@ struct ContentView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        // After the overlay, so the dock's field sees it too (a project page sets it).
+        .environment(dock)
         .animation(.planner, value: keyboardUp)
         .animation(.planner, value: router.chromeHidden)
-        .animation(.planner, value: router.place)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .onAppear {
@@ -158,6 +158,7 @@ struct PlannerTabBar: View {
         .background { barBackground }
         .padding(.horizontal, 18)
         .padding(.bottom, 2)
+        .animation(reduceMotion ? nil : .planner, value: router.place)
         .sensoryFeedback(.selection, trigger: router.place)
     }
 
@@ -173,8 +174,10 @@ struct PlannerTabBar: View {
         }
     }
 
+    /// Switches straight away, like the system tab bar: animating the switch made every
+    /// incoming page fade and settle, which read as lag. Only the bar's highlight animates.
     private func tap(_ place: Router.Place) {
-        withAnimation(reduceMotion ? nil : .planner) { router.tap(place) }
+        router.tap(place)
     }
 
     private func item(_ place: Router.Place, badge: Int = 0) -> some View {

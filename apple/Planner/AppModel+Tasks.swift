@@ -12,13 +12,24 @@ extension AppModel {
     /// what the title says it is (a call, an email, a draft…).
     func likelyMinutes(_ task: PlannerTask) -> Int {
         guard task.estimateMin == Self.defaultEstimate else { return task.estimateMin }
+        let key = "\(task.id)|\(task.projectId ?? "")|\(task.title)"
+        if let known = likelyCache[key] { return known }
+        let minutes = guessMinutes(task)
+        likelyCache[key] = minutes
+        return minutes
+    }
+
+    private func guessMinutes(_ task: PlannerTask) -> Int {
+        if sizedDone == nil {
+            sizedDone = (state?.tasks ?? []).filter { $0.isDone && $0.estimateMin != Self.defaultEstimate }.map { ($0, Self.keywords($0.title)) }
+        }
         let words = Self.keywords(task.title)
-        let done = (state?.tasks ?? []).filter { $0.isDone && $0.id != task.id && $0.estimateMin != Self.defaultEstimate }
-        let similar = done.filter { !Self.keywords($0.title).isDisjoint(with: words) }
-        if similar.count >= 2 { return Self.median(similar.map(\.estimateMin)) }
+        let done = (sizedDone ?? []).filter { $0.task.id != task.id }
+        let similar = done.filter { !$0.words.isDisjoint(with: words) }
+        if similar.count >= 2 { return Self.median(similar.map(\.task.estimateMin)) }
         if let project = task.projectId {
-            let same = done.filter { $0.projectId == project }
-            if same.count >= 3 { return Self.median(same.map(\.estimateMin)) }
+            let same = done.filter { $0.task.projectId == project }
+            if same.count >= 3 { return Self.median(same.map(\.task.estimateMin)) }
         }
         return Self.guessFromTitle(task.title) ?? task.estimateMin
     }
@@ -73,7 +84,9 @@ extension AppModel {
 
     /// The first stretch today with room for `minutes`, starting no earlier than now.
     func freeSlotToday(minutes: Int, now: Date = Date()) -> Date? {
-        todayGaps(minMinutes: minutes, now: now).first?.start
+        let minute = Int(now.timeIntervalSinceReferenceDate / 60)
+        if gapsCache?.minute != minute { gapsCache = (minute, todayGaps(minMinutes: 0, now: now)) }
+        return gapsCache?.gaps.first { $0.minutes >= minutes }?.start
     }
 
     // MARK: Grouping
@@ -93,5 +106,29 @@ extension AppModel {
         if calendar.isDate(when, inSameDayAs: now) { return .today }
         if when < now.addingTimeInterval(7 * 86_400) { return .week }
         return .later
+    }
+}
+
+// MARK: Finding tasks by what's typed
+
+extension AppModel {
+    /// The words to search for: what's typed, minus #project and @person tags (those say where
+    /// a new task goes, not what to find).
+    static func searchWords(_ text: String) -> [String] {
+        text.lowercased().split(separator: " ").map(String.init).filter { !$0.hasPrefix("#") && !$0.hasPrefix("@") }
+    }
+
+    /// Whether every word appears in the task's title, notes, who it waits on or its checklist.
+    static func task(_ task: PlannerTask, matches words: [String]) -> Bool {
+        guard !words.isEmpty else { return true }
+        let haystack = (task.title + " " + task.notes + " " + (task.waitingOn ?? "") + " " + task.checklist.map(\.text).joined(separator: " ")).lowercased()
+        return words.allSatisfy { haystack.contains($0) }
+    }
+
+    /// Open and waiting tasks matching what's typed, in list order. Empty when nothing's typed.
+    func matchingTasks(_ text: String, limit: Int = 3) -> [PlannerTask] {
+        let words = Self.searchWords(text)
+        guard !words.isEmpty else { return [] }
+        return Array((openTasks + waitingTasks).lazy.filter { Self.task($0, matches: words) }.prefix(limit))
     }
 }
