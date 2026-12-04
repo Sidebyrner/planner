@@ -364,6 +364,8 @@ export interface InboxThread {
   messageCount: number;
   /** Starred, or carrying the capture label: Planner makes it a task. */
   flagged: boolean;
+  /** Gmail marked it Important: the app's Priority view shows these. */
+  important: boolean;
   /** The open task made from this thread, if any. */
   taskId: string | null;
   /** You wrote the last message (so it isn't waiting on your reply). */

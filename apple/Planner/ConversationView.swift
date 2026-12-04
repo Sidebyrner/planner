@@ -147,24 +147,6 @@ struct ConversationView: View {
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
             }
-            FlowLayout(spacing: 8) {
-                if let thread = replyThread {
-                    chip("Make task", "checklist") { makingTask = true }
-                    chip(currentThread?.isFlagged == true ? "Unstar" : "Star", currentThread?.isFlagged == true ? "star.slash" : "star") {
-                        await model.flag(threadId: thread.id, !(currentThread?.isFlagged ?? false))
-                        flash(currentThread?.isFlagged == true ? "Starred: it becomes a task" : "Star removed")
-                    }
-                    if followUp == nil {
-                        chip("Wait for reply", "hourglass") {
-                            if await model.makeTask(threadId: thread.id, kind: .followup) != nil { flash("Waiting on \(Nudge.firstName(person.name))") }
-                        }
-                    }
-                    chip("Archive", "archivebox") {
-                        for t in person.threads { await model.archive(threadId: t.id) }
-                        dismiss()
-                    }
-                }
-            }
         }
         .padding(.bottom, 6)
     }
@@ -181,18 +163,6 @@ struct ConversationView: View {
         return ids.lazy.compactMap { model.task(id: $0) }.first
     }
 
-    private func chip(_ title: String, _ symbol: String, action: @escaping () async -> Void) -> some View {
-        Button { Task { await action() } } label: {
-            Label(title, systemImage: symbol)
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(Color.accentColor.opacity(0.14), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.3), lineWidth: 0.75))
-        }
-        .buttonStyle(.pressable(scale: 0.94))
-    }
-
     private func flash(_ text: String) {
         madeTask = text
         Task {
@@ -205,6 +175,11 @@ struct ConversationView: View {
 
     @ViewBuilder private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            // Pinned, so the actions stay in reach however far the conversation scrolls. They
+            // step aside while you type a reply.
+            if replyThread != nil && !composing {
+                actionBar.transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if let followUp, draft.isEmpty, !followUp.hasReply {
                 Button { draft = Nudge.text(for: followUp) } label: {
                     Label("Use a drafted nudge", systemImage: "text.bubble")
@@ -245,6 +220,64 @@ struct ConversationView: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .animation(.planner, value: sentToast)
+        .animation(.planner, value: composing)
+    }
+
+    // MARK: Action bar
+
+    private var starred: Bool { currentThread?.isFlagged == true }
+
+    /// Task, Star, Wait (or Got it) and Archive: one row of equal buttons.
+    private var actionBar: some View {
+        HStack(spacing: 0) {
+            action("Task", "checklist") { makingTask = true }
+            action(starred ? "Starred" : "Star", starred ? "star.fill" : "star", tint: starred ? .yellow : nil, bounce: starred) {
+                guard let thread = replyThread else { return }
+                let star = !starred
+                await model.flag(threadId: thread.id, star)
+                flash(star ? "Starred: it becomes a task" : "Star removed")
+            }
+            if let followUp {
+                action("Got it", "checkmark.circle", tint: .green) {
+                    await model.gotIt(followUp)
+                    flash("Follow-up done")
+                }
+            } else {
+                action("Wait", "hourglass") {
+                    guard let thread = replyThread else { return }
+                    if await model.makeTask(threadId: thread.id, kind: .followup) != nil { flash("Waiting on \(Nudge.firstName(person.name))") }
+                }
+            }
+            action("Archive", "archivebox") {
+                flash("Archived")
+                for t in person.threads { await model.archive(threadId: t.id) }
+                try? await Task.sleep(for: .milliseconds(450))
+                dismiss()
+            }
+        }
+        .padding(.vertical, 4)
+        .glassSurface(RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: true)
+    }
+
+    private func action(_ title: String, _ symbol: String, tint: Color? = nil, bounce: Bool = false, run: @escaping () async -> Void) -> some View {
+        Button { Task { await run() } } label: {
+            VStack(spacing: 3) {
+                Image(systemName: symbol)
+                    .font(.system(size: 19, weight: .medium))
+                    .symbolEffect(.bounce, value: bounce)
+                    .contentTransition(.symbolEffect(.replace))
+                    .foregroundStyle(tint ?? Color.accentColor)
+                    .frame(height: 24)
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable(scale: 0.9))
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .accessibilityLabel(title)
     }
 
     private func send() {

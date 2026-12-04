@@ -24,6 +24,8 @@ final class InboxStore {
             // For the Inbox widget.
             SharedStore.inboxSummary = InboxSummary(people: people)
             SharedStore.reloadWidgets()
+        } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
         } catch {
             self.error = error.localizedDescription
         }
@@ -63,7 +65,10 @@ extension AppModel {
 
     func loadInbox(force: Bool = false) async {
         guard gmailConnected else { return }
-        await inbox.load(engine?.api, force: force)
+        // Not tied to the view's task: when the view restarts it (Gmail turning connected at
+        // launch), the restart skips a load already running, so that one has to finish.
+        let api = engine?.api
+        await Task { await inbox.load(api, force: force) }.value
     }
 
     func gmailLink() async -> URL? {
@@ -149,5 +154,14 @@ extension AppModel {
     /// The person whose inbox thread this is, if it's in the loaded inbox.
     func person(withThread threadId: String) -> InboxPerson? {
         inbox.people.first { $0.threads.contains { $0.id == threadId } }
+    }
+}
+
+extension AppModel {
+    /// The Priority view: someone with a thread Gmail marked Important or you starred, or with a
+    /// task waiting on them. Before the server says what's Important, starred and waiting only.
+    func isPriority(_ person: InboxPerson) -> Bool {
+        person.threads.contains { ($0.important ?? false) || $0.isFlagged }
+            || tasks(for: person).contains { $0.waitingOn != nil }
     }
 }
