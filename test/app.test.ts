@@ -383,6 +383,56 @@ describe('MCP server', () => {
     return res.isError ? { error: text } : JSON.parse(text);
   };
 
+  it('reads a check-in with compact, filtered lists and pins writes with ifVersion', async () => {
+    const client = await connectClient();
+    await call(client, 'create_project', { name: "Rosie's" });
+    await call(client, 'create_project', { name: 'Starred email' });
+    const late = await call(client, 'create_task', { title: 'Halloween poster', project: '#rosies', dueAt: inDays(-1, 12), labels: ['print'] });
+    const soon = await call(client, 'create_task', { title: 'Holiday hours', project: '#rosies', dueAt: inDays(2, 12), labels: ['gbp'] });
+    await call(client, 'create_task', { title: 'No date', project: '#rosies' });
+    await call(client, 'create_task', { title: 'Old newsletter', project: '#starred-email', dueAt: inDays(-3, 12) });
+    await call(client, 'add_task_note', { id: late.id, text: 'At risk' });
+    await call(client, 'set_checklist', { id: late.id, items: ['Proof', 'Print'] });
+
+    // The default shape is unchanged: a bare list of full tasks.
+    const plain = await call(client, 'list_tasks', { project: '#rosies' });
+    expect(Array.isArray(plain)).toBe(true);
+    expect(plain[0].notes).toBeDefined();
+
+    const overdue = await call(client, 'list_tasks', { overdue: true, compact: true, excludeProjects: ['#starred-email'] });
+    expect(overdue.total).toBe(1);
+    expect(Object.keys(overdue.tasks[0]).sort()).toEqual(
+      ['checklistProgress', 'dueAt', 'id', 'labels', 'lastNoteAt', 'overdue', 'project', 'status', 'title', 'version', 'waitingOn'],
+    );
+    expect(overdue.tasks[0]).toMatchObject({ id: late.id, project: "Rosie's", overdue: true, checklistProgress: '0/2', labels: ['print'], version: 2 });
+    expect(overdue.tasks[0].lastNoteAt).toBeTruthy();
+    expect((await call(client, 'list_tasks', { overdue: true, compact: true })).total).toBe(2);
+
+    const window = await call(client, 'list_tasks', { dueAfter: inDays(0, 0), dueBefore: inDays(7, 0), compact: true });
+    expect(window.tasks.map((t: any) => t.id)).toEqual([soon.id]);
+    expect((await call(client, 'list_tasks', { project: '#rosies', overdue: false, compact: true })).total).toBe(2);
+    expect((await call(client, 'list_tasks', { dueBefore: 'next week' })).error).toMatch(/ISO 8601/);
+    expect((await call(client, 'list_tasks', { excludeProjects: ['#nope'] })).error).toBeTruthy();
+
+    // A write pinned to a version that has moved on is refused and changes nothing.
+    const stale = await call(client, 'update_task', { id: late.id, notes: 'Overwrite', ifVersion: 1 });
+    expect(stale.error).toMatch(/version 2/);
+    expect((await call(client, 'get_task', { id: late.id })).notes).toBe('');
+    expect((await call(client, 'set_checklist', { id: late.id, items: ['Only'], ifVersion: 1 })).error).toMatch(/version 2/);
+    const ok = await call(client, 'update_task', { id: late.id, notes: 'Printer has it', ifVersion: 2 });
+    expect(ok).toMatchObject({ notes: 'Printer has it', version: 3 });
+    expect((await call(client, 'set_checklist', { id: late.id, items: ['Proof', 'Print', 'Hang'], ifVersion: 3 })).version).toBe(4);
+
+    const project = (await call(client, 'get_project', { project: '#rosies' })).project;
+    await call(client, 'update_project', { project: '#rosies', brief: 'Win back regulars', ifVersion: project.version });
+    expect((await call(client, 'update_project', { project: '#rosies', brief: 'Stale', ifVersion: project.version })).error).toMatch(/Nothing was written/);
+    expect((await call(client, 'get_project', { project: '#rosies' })).project.brief).toBe('Win back regulars');
+
+    const captured = await call(client, 'capture', { text: 'Reply to reviews +gbp #rosies' });
+    expect(captured.task.labels).toEqual(['gbp']);
+    await client.close();
+  });
+
   it('runs a board check-in: notes, parked and watched cards, labels, brief and journal', async () => {
     const client = await connectClient();
     const project = await call(client, 'create_project', { name: "Rosie's", brief: 'Win back lapsed regulars.' });

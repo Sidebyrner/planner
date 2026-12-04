@@ -15,7 +15,7 @@ const task = (p: Partial<Task>): Task => ({
   links: [], contact: null, source: null, externalRef: null, recurrence: null, seriesId: null, showFrom: null,
   waitingSince: null, repliedAt: null, replySnippet: null,
   pinnedAt: null, afterTaskId: null, minChunkMin: null, noSplit: false, actualMin: 0,
-  labels: [], activity: [], activityCount: 0, ...p,
+  labels: [], activity: [], activityCount: 0, version: 1, ...p,
 });
 const event = (startAt: string, endAt: string, p: Partial<CalEvent> = {}): CalEvent => ({
   id: `e${++n}`, title: 'Meeting', notes: '', startAt, endAt, allDay: false, taskId: null, googleId: null, externalId: null,
@@ -23,7 +23,7 @@ const event = (startAt: string, endAt: string, p: Partial<CalEvent> = {}): CalEv
 });
 const project = (p: Partial<Project>): Project => ({
   id: `p${++n}`, name: 'Project', tag: `p${n}`, color: 'teal', emoji: '', archived: false, sortOrder: 0,
-  windows: [], windowStrict: false, hostMatch: null, links: [], brief: '', journal: [], ...p,
+  windows: [], windowStrict: false, hostMatch: null, links: [], brief: '', journal: [], version: 1, ...p,
 });
 const minutes = (b: { startAt: string; endAt: string }) => (Date.parse(b.endAt) - Date.parse(b.startAt)) / 60000;
 

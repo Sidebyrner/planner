@@ -109,6 +109,8 @@ const projectFields = {
 };
 const ProjectCreate = z.object(projectFields).partial().required({ name: true });
 const ProjectPatch = z.object(projectFields).partial();
+/** Optional on a PATCH: write only if the task or project is still at this version (409 stale_version otherwise). */
+const IfVersion = { ifVersion: z.number().int().min(1).optional() };
 
 const Booking = z
   .object({ taskId: z.string().optional(), taskIds: z.array(z.string()).min(1).max(20).optional(), startAt: when, endAt: when })
@@ -253,13 +255,19 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
 
   r.get('/projects', h(() => planner.listProjects({ includeArchived: true })));
   r.post('/projects', h((req) => planner.createProject(ProjectCreate.parse(req.body))));
-  r.patch('/projects/:id', h((req) => planner.updateProject(String(req.params.id), ProjectPatch.parse(req.body))));
+  r.patch('/projects/:id', h((req) => {
+    const { ifVersion, ...patch } = ProjectPatch.extend(IfVersion).parse(req.body);
+    return planner.updateProject(String(req.params.id), patch, { ifVersion });
+  }));
   r.delete('/projects/:id', h((req) => planner.removeProject(String(req.params.id))));
   const page = z.object({ before: when.optional(), limit: z.coerce.number().int().min(1).max(100).optional() });
   r.get('/projects/:id/entries', h((req) => planner.listProjectEntries(String(req.params.id), page.parse(req.query))));
 
   r.post('/tasks', h((req) => planner.createTask(TaskCreate.parse(req.body))));
-  r.patch('/tasks/:id', h((req) => planner.updateTask(String(req.params.id), TaskPatch.parse(req.body))));
+  r.patch('/tasks/:id', h((req) => {
+    const { ifVersion, ...patch } = TaskPatch.extend(IfVersion).parse(req.body);
+    return planner.updateTask(String(req.params.id), patch, { ifVersion });
+  }));
   r.delete('/tasks/:id', h((req) => planner.deleteTask(String(req.params.id))));
   // The activity log: entries are added, never edited. `id` is made by the app, so a change
   // queued offline and sent twice lands once.

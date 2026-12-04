@@ -193,3 +193,64 @@ describe('project brief and journal', () => {
     expect(() => planner.addProjectEntry('nope', { summary: 'x', author: 'claude' })).toThrow(/No project/);
   });
 });
+
+describe('version checks', () => {
+  it('counts changes to a task, and refuses a pinned write that is out of date without writing', async () => {
+    const planner = makePlanner();
+    const task = planner.createTask({ title: 'Trivia night post', notes: 'Draft' });
+    expect(task.version).toBe(1);
+    const edited = await planner.updateTask(task.id, { notes: 'Edited on the phone' });
+    expect(edited.version).toBe(2);
+
+    await expect(planner.updateTask(task.id, { notes: 'Overwrite' }, { ifVersion: 1 })).rejects.toMatchObject({
+      status: 409,
+      code: 'stale_version',
+      details: { currentVersion: 2 },
+      message: expect.stringContaining('version 2'),
+    });
+    expect(planner.getTask(task.id)).toMatchObject({ notes: 'Edited on the phone', version: 2 });
+
+    const pinned = await planner.updateTask(task.id, { notes: 'Agreed copy' }, { ifVersion: 2 });
+    expect(pinned).toMatchObject({ notes: 'Agreed copy', version: 3 });
+    // No ifVersion: writes regardless, as before.
+    expect((await planner.updateTask(task.id, { priority: 3 })).version).toBe(4);
+  });
+
+  it('leaves the version alone when only the log grows', () => {
+    const planner = makePlanner();
+    const task = planner.createTask({ title: 'Poster' });
+    planner.addTaskNote(task.id, { text: 'Proof sent', author: 'claude' });
+    expect(planner.getTask(task.id).version).toBe(1);
+  });
+
+  it('does the same for a project', () => {
+    const planner = makePlanner();
+    const project = planner.createProject({ name: "Rosie's", brief: 'v1' });
+    expect(project.version).toBe(1);
+    expect(planner.updateProject(project.id, { brief: 'v2' }).version).toBe(2);
+    expect(() => planner.updateProject(project.id, { brief: 'stale' }, { ifVersion: 1 })).toThrow(/version 2/);
+    expect(planner.store.getProject(project.id)!.brief).toBe('v2');
+    planner.addProjectEntry(project.id, { summary: 'Quiet week', author: 'claude' });
+    expect(planner.updateProject(project.id, { brief: 'v3' }, { ifVersion: 2 }).version).toBe(3);
+  });
+});
+
+describe('labels typed into capture', () => {
+  it('turns +word into labels and keeps the project tag', async () => {
+    const planner = makePlanner();
+    planner.createProject({ name: "Rosie's", tag: 'rosies' });
+    const { task, parsed } = await planner.capture('Update holiday hours +GBP +listings #rosies 15m');
+    expect(parsed.labels).toEqual(['gbp', 'listings']);
+    expect(task).toMatchObject({ title: 'Update holiday hours', labels: ['gbp', 'listings'], estimateMin: 15 });
+    expect(task!.projectId).toBeTruthy();
+  });
+
+  it('leaves numbers, sums and a lone plus alone', async () => {
+    const planner = makePlanner();
+    for (const line of ['Call +1 555 0100 about kegs', 'Order 2+2 cases', 'Wine + cheese night plan', 'Learn C++ basics']) {
+      const { task, parsed } = await planner.capture(line);
+      expect(parsed.labels, line).toBeUndefined();
+      expect(task!.labels, line).toEqual([]);
+    }
+  });
+});

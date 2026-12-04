@@ -91,6 +91,8 @@ Besides `MCP_TOKEN`, you can make agent tokens in the web app's Settings › Acc
 
 Set `WEBHOOK_URL` (and optionally `WEBHOOK_SECRET`) to get a `block.started` POST as each task block begins, with the block's tasks, the next unchecked step, links and contact. The body is signed in `X-Planner-Signature: sha256=<HMAC>`.
 
+For a regular check-in against one project, `list_tasks` takes `compact: true` (short rows), `overdue`, `dueBefore` / `dueAfter`, `labels` and `excludeProjects`. Tasks and projects carry a `version`; `update_task`, `set_checklist` and `update_project` accept `ifVersion` and refuse the write, changing nothing, if the version has moved on. Dated updates go in a task's activity log (`add_task_note`) and a project's journal (`add_project_entry`) rather than in `notes`.
+
 Then ask things like "what's on my plate today?", "add a 2-hour task to draft the winter menu, due Tuesday, and find time for it", or "I'm out Thursday afternoon, move my blocks".
 
 claude.ai and the Claude apps can also connect through OAuth: add `<public address>/mcp` as a custom connector with no header, and Planner shows a page asking for your app password and whether the connector may change things or only read. The sign-in and token addresses Planner gives the connector are built from `MCP_PUBLIC_URL` (or `PUBLIC_URL` when that's unset), so set `MCP_PUBLIC_URL` when the address agents reach `/mcp` at isn't `PUBLIC_URL`, for example a public Tailscale Funnel address next to a tailnet-only app. `/oauth/*` and `/.well-known/oauth-*` must be reachable at that address too.
