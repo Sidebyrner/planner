@@ -17,6 +17,7 @@ struct TaskListView: View {
     @State private var openTask: PlannerTask?
     @State private var pickingProject = false
     @State private var showDone = false
+    @State private var showSomeday = false
     /// What's typed in the bottom bar: it filters the list and becomes a task on return.
     @State private var text = ""
     @FocusState private var searching: Bool
@@ -107,6 +108,7 @@ struct TaskListView: View {
     private func list(visible: [PlannerTask], counts: [TaskScope: Int]) -> some View {
         let groups = AppModel.TaskGroup.allCases.map { g in (g, visible.filter { model.group(for: $0) == g }) }.filter { !$0.1.isEmpty }
         let done = scope == .all ? model.doneTasks.filter { inProject($0) && found($0) } : []
+        let someday = scope == .all ? model.somedayTasks.filter { inProject($0) && found($0) } : []
         return List {
             Section {
                 header(counts: counts)
@@ -137,6 +139,19 @@ struct TaskListView: View {
                     }
                     .font(.subheadline.weight(.semibold))
                     .textCase(nil)
+                }
+            }
+
+            if !someday.isEmpty {
+                Section(isExpanded: Binding(get: { showSomeday || !searchWords.isEmpty }, set: { showSomeday = $0 })) {
+                    ForEach(someday) { task in
+                        SomedayRow(task: task, showProject: filter == .all, onOpen: { openTask = task })
+                    }
+                } header: {
+                    DisclosureHeader(title: "Someday", count: someday.count, isExpanded: showSomeday || !searchWords.isEmpty) {
+                        showSomeday.toggle()
+                    }
+                    .font(.subheadline.weight(.semibold))
                 }
             }
 

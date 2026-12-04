@@ -1,8 +1,33 @@
 /**
  * 'todo' = open and schedulable, 'waiting' = on someone else (never scheduled;
- * comes back to 'todo' at followUpAt), 'done' = finished.
+ * comes back to 'todo' at followUpAt), 'done' = finished, 'someday' = parked: an idea
+ * or work set aside. Never scheduled, never overdue, not counted as open.
  */
-export type TaskStatus = 'todo' | 'waiting' | 'done';
+export type TaskStatus = 'todo' | 'waiting' | 'done' | 'someday';
+
+/** One dated entry in a task's activity log. Entries are added, never edited in place. */
+export interface TaskNote {
+  id: string;
+  taskId: string;
+  at: string;
+  author: 'user' | 'claude' | 'system';
+  text: string;
+  /** Set by the writer so a rerun replaces its own entry instead of adding another. */
+  key?: string;
+}
+
+/** One dated entry in a project's journal, e.g. a weekly check-in summary. */
+export interface ProjectEntry {
+  id: string;
+  at: string;
+  label: string;
+  summary: string;
+  author: 'user' | 'claude' | 'system';
+  key?: string;
+}
+
+/** How many log or journal entries ride along on a task or project; older ones are fetched. */
+export const RECENT_ENTRIES = 3;
 
 export interface ChecklistItem {
   id: string;
@@ -93,6 +118,12 @@ export interface Task {
   noSplit: boolean;
   /** Minutes actually spent: the blocks marked done for it. Set by the server. */
   actualMin: number;
+  /** Free-form areas inside a project ("gbp", "social"), lower case. "watch" marks something to keep an eye on. */
+  labels: string[];
+  /** The newest few entries of the activity log, newest first. Set by the server. */
+  activity: TaskNote[];
+  /** How many entries the log has in all. */
+  activityCount: number;
 }
 
 /** A weekly window, e.g. weekdays 06:45–08:15, in the user's timezone. */
@@ -133,6 +164,10 @@ export interface Project {
    */
   hostMatch: string | null;
   links: Link[];
+  /** Objectives, how success is measured, standing rules. */
+  brief: string;
+  /** The newest few journal entries, newest first. Set by the server. */
+  journal: ProjectEntry[];
 }
 
 export interface CalEvent {

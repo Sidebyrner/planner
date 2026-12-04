@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { UserError } from './errors.js';
 import { randomUUID } from 'node:crypto';
-import type { CalEvent, ChecklistItem, Contact, Link, Project, Recurrence, Settings, Task, TimeWindow } from '../shared/types.js';
+import { RECENT_ENTRIES, type CalEvent, type ChecklistItem, type Contact, type Link, type Project, type ProjectEntry, type Recurrence, type Settings, type Task, type TaskNote, type TimeWindow } from '../shared/types.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -117,6 +117,27 @@ const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       );
     `);
   },
+  // 4. Labels on tasks, a brief on projects, and two append-only logs: a task's activity and a
+  //    project's journal. To go back to an older build, first set any 'someday' task to 'todo';
+  //    the older build ignores the rest.
+  (db) => {
+    db.exec(`
+      ALTER TABLE tasks ADD COLUMN labels TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE projects ADD COLUMN brief TEXT NOT NULL DEFAULT '';
+      CREATE TABLE task_notes (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        key TEXT, at TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL
+      );
+      CREATE INDEX task_notes_task ON task_notes(task_id, at);
+      CREATE UNIQUE INDEX task_notes_key ON task_notes(task_id, key) WHERE key IS NOT NULL;
+      CREATE TABLE project_entries (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        key TEXT, at TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL, author TEXT NOT NULL
+      );
+      CREATE INDEX project_entries_project ON project_entries(project_id, at);
+      CREATE UNIQUE INDEX project_entries_key ON project_entries(project_id, key) WHERE key IS NOT NULL;
+    `);
+  },
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -181,7 +202,34 @@ const toTask = (r: Row): Task => ({
   minChunkMin: r.min_chunk_min ?? null,
   noSplit: !!r.no_split,
   actualMin: r.actual_min ?? 0,
+  labels: parseJson<string[]>(r.labels, []),
+  // Filled in by Store.withActivity.
+  activity: [],
+  activityCount: 0,
 });
+
+const toNote = (r: Row): TaskNote => ({
+  id: r.id,
+  taskId: r.task_id,
+  at: r.at,
+  author: r.author,
+  text: r.text,
+  ...(r.key ? { key: r.key } : {}),
+});
+
+const toEntry = (r: Row): ProjectEntry => ({
+  id: r.id,
+  at: r.at,
+  label: r.label,
+  summary: r.summary,
+  author: r.author,
+  ...(r.key ? { key: r.key } : {}),
+});
+
+/** Lower case, no spaces, no repeats: "GBP", " gbp " and "+gbp" are one label. */
+export function cleanLabels(labels: string[] | undefined | null): string[] {
+  return [...new Set((labels ?? []).map((l) => slugTag(l.replace(/^\+/, ''))).filter(Boolean))];
+}
 
 const toEvent = (r: Row): CalEvent => ({
   id: r.id,
@@ -213,6 +261,9 @@ const toProject = (r: Row): Project => ({
   windowStrict: !!r.window_strict,
   hostMatch: r.host_match ?? null,
   links: parseJson<Link[]>(r.links, []),
+  brief: r.brief ?? '',
+  // Filled in by Store.withJournal.
+  journal: [],
 });
 
 /** Events with the project they belong to: their own, else their task's (first task for a batch). */
@@ -243,7 +294,7 @@ export type TaskInput = Partial<
     Task,
     | 'title' | 'notes' | 'priority' | 'estimateMin' | 'dueAt' | 'status' | 'projectId' | 'checklist' | 'waitingOn' | 'followUpAt'
     | 'links' | 'contact' | 'source' | 'externalRef' | 'recurrence' | 'seriesId' | 'showFrom'
-    | 'pinnedAt' | 'afterTaskId' | 'minChunkMin' | 'noSplit'
+    | 'pinnedAt' | 'afterTaskId' | 'minChunkMin' | 'noSplit' | 'labels'
   >
 >;
 export type EventInput = Partial<
@@ -252,7 +303,7 @@ export type EventInput = Partial<
     'title' | 'notes' | 'startAt' | 'endAt' | 'allDay' | 'taskId' | 'googleId' | 'externalId' | 'source' | 'projectId' | 'taskIds' | 'ignored' | 'outcome'
   >
 >;
-export type ProjectInput = Partial<Omit<Project, 'id'>>;
+export type ProjectInput = Partial<Omit<Project, 'id' | 'journal'>>;
 
 export class Store {
   readonly db: DatabaseSync;
@@ -306,17 +357,66 @@ export class Store {
 
   listProjects(opts: { includeArchived?: boolean } = {}): Project[] {
     const where = opts.includeArchived ? '' : 'WHERE archived = 0';
-    return this.db.prepare(`SELECT * FROM projects ${where} ORDER BY sort_order, name`).all().map(toProject);
+    return this.withJournal(this.db.prepare(`SELECT * FROM projects ${where} ORDER BY sort_order, name`).all().map(toProject));
   }
 
   getProject(id: string): Project | null {
     const r = this.db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
-    return r ? toProject(r) : null;
+    return r ? this.withJournal([toProject(r)])[0] : null;
   }
 
   getProjectByTag(tag: string): Project | null {
     const r = this.db.prepare('SELECT * FROM projects WHERE tag = ?').get(slugTag(tag));
-    return r ? toProject(r) : null;
+    return r ? this.withJournal([toProject(r)])[0] : null;
+  }
+
+  /** Puts each project's newest journal entries on it, in one query. */
+  private withJournal(projects: Project[]): Project[] {
+    if (!projects.length) return projects;
+    const one = projects.length === 1 ? projects[0].id : null;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT e.*, ROW_NUMBER() OVER (PARTITION BY e.project_id ORDER BY e.at DESC, e.rowid DESC) AS rn
+           FROM project_entries e ${one ? 'WHERE e.project_id = ?' : ''}
+         ) WHERE rn <= ${RECENT_ENTRIES} ORDER BY at DESC, rn`,
+      )
+      .all(...(one ? [one] : [])) as Row[];
+    if (!rows.length) return projects;
+    const byId = new Map(projects.map((p) => [p.id, p]));
+    for (const r of rows) byId.get(r.project_id)?.journal.push(toEntry(r));
+    return projects;
+  }
+
+  /**
+   * Adds a journal entry. With a key, an entry of that project already carrying it is
+   * replaced (a rerun of the same check-in updates its summary instead of adding a second).
+   */
+  addProjectEntry(input: { projectId: string; summary: string; label?: string; key?: string | null; at?: string; author: ProjectEntry['author'] }): ProjectEntry {
+    const at = input.at ? iso(input.at) : new Date().toISOString();
+    const key = input.key?.trim() || null;
+    const existing = key ? (this.db.prepare('SELECT id FROM project_entries WHERE project_id = ? AND key = ?').get(input.projectId, key) as Row | undefined) : undefined;
+    const id = existing?.id ?? randomUUID();
+    if (existing) {
+      this.db
+        .prepare('UPDATE project_entries SET summary = ?, label = ?, author = ?, at = ? WHERE id = ?')
+        .run(input.summary, input.label ?? '', input.author, at, id);
+    } else {
+      this.db
+        .prepare('INSERT INTO project_entries (id, project_id, key, at, label, summary, author) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(id, input.projectId, key, at, input.label ?? '', input.summary, input.author);
+    }
+    return toEntry(this.db.prepare('SELECT * FROM project_entries WHERE id = ?').get(id) as Row);
+  }
+
+  /** A project's journal, newest first. `before` pages back: entries dated earlier than it. */
+  listProjectEntries(projectId: string, opts: { limit?: number; before?: string } = {}): { total: number; entries: ProjectEntry[] } {
+    const total = (this.db.prepare('SELECT COUNT(*) AS n FROM project_entries WHERE project_id = ?').get(projectId) as Row).n as number;
+    const entries = this.db
+      .prepare('SELECT * FROM project_entries WHERE project_id = ? AND at < ? ORDER BY at DESC, rowid DESC LIMIT ?')
+      .all(projectId, opts.before ? iso(opts.before) : '9999', opts.limit ?? 10)
+      .map(toEntry);
+    return { total, entries };
   }
 
   createProject(input: ProjectInput & { name: string }): Project {
@@ -327,8 +427,8 @@ export class Store {
     const order = (this.db.prepare('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM projects').get() as Row).n;
     this.db
       .prepare(
-        `INSERT INTO projects (id, name, tag, color, emoji, archived, sort_order, windows, window_strict, host_match, links)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO projects (id, name, tag, color, emoji, archived, sort_order, windows, window_strict, host_match, links, brief)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -342,6 +442,7 @@ export class Store {
         input.windowStrict ? 1 : 0,
         input.hostMatch?.trim() || null,
         JSON.stringify(input.links ?? []),
+        input.brief ?? '',
       );
     return this.getProject(id)!;
   }
@@ -357,7 +458,7 @@ export class Store {
     this.db
       .prepare(
         `UPDATE projects SET name = ?, tag = ?, color = ?, emoji = ?, archived = ?, sort_order = ?, windows = ?,
-         window_strict = ?, host_match = ?, links = ? WHERE id = ?`,
+         window_strict = ?, host_match = ?, links = ?, brief = ? WHERE id = ?`,
       )
       .run(
         next.name.trim(),
@@ -370,6 +471,7 @@ export class Store {
         next.windowStrict ? 1 : 0,
         next.hostMatch?.trim() || null,
         JSON.stringify(next.links ?? []),
+        next.brief ?? '',
         id,
       );
     return this.getProject(id);
@@ -410,12 +512,71 @@ export class Store {
       args.push(filter.projectId);
     }
     const sql = `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at`;
-    return this.db.prepare(sql).all(...args).map(toTask);
+    return this.withActivity(this.db.prepare(sql).all(...args).map(toTask));
   }
 
   getTask(id: string): Task | null {
     const r = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
-    return r ? toTask(r) : null;
+    return r ? this.withActivity([toTask(r)])[0] : null;
+  }
+
+  /** Puts each task's newest log entries and its entry count on it, in one query. */
+  private withActivity(tasks: Task[]): Task[] {
+    if (!tasks.length) return tasks;
+    const one = tasks.length === 1 ? tasks[0].id : null;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT n.*, ROW_NUMBER() OVER (PARTITION BY n.task_id ORDER BY n.at DESC, n.rowid DESC) AS rn,
+                  COUNT(*) OVER (PARTITION BY n.task_id) AS total
+           FROM task_notes n ${one ? 'WHERE n.task_id = ?' : ''}
+         ) WHERE rn <= ${RECENT_ENTRIES} ORDER BY at DESC, rn`,
+      )
+      .all(...(one ? [one] : [])) as Row[];
+    if (!rows.length) return tasks;
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    for (const r of rows) {
+      const task = byId.get(r.task_id);
+      if (!task) continue;
+      task.activity.push(toNote(r));
+      task.activityCount = r.total;
+    }
+    return tasks;
+  }
+
+  /**
+   * Adds an entry to a task's activity log. Sending the same `id` again changes nothing (an
+   * offline change replayed twice); with a `key`, the entry of that task already carrying it
+   * is replaced (a rerun of the same check).
+   */
+  addTaskNote(input: { taskId: string; text: string; author: TaskNote['author']; key?: string | null; id?: string; at?: string }): TaskNote {
+    const get = (id: string) => this.db.prepare('SELECT * FROM task_notes WHERE id = ?').get(id) as Row | undefined;
+    const sent = input.id ? get(input.id) : undefined;
+    if (sent) return toNote(sent);
+    const at = input.at ? iso(input.at) : new Date().toISOString();
+    const key = input.key?.trim() || null;
+    const existing = key ? (this.db.prepare('SELECT id FROM task_notes WHERE task_id = ? AND key = ?').get(input.taskId, key) as Row | undefined) : undefined;
+    const id = existing?.id ?? input.id ?? randomUUID();
+    if (existing) {
+      this.db.prepare('UPDATE task_notes SET text = ?, author = ?, at = ? WHERE id = ?').run(input.text, input.author, at, id);
+    } else {
+      this.db
+        .prepare('INSERT INTO task_notes (id, task_id, key, at, author, text) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, input.taskId, key, at, input.author, input.text);
+    }
+    return toNote(get(id)!);
+  }
+
+  /** The activity log of these tasks together (one task, or every instance of a series), newest first. */
+  listTaskNotes(taskIds: string[], opts: { limit?: number; before?: string } = {}): { total: number; notes: TaskNote[] } {
+    if (!taskIds.length) return { total: 0, notes: [] };
+    const marks = taskIds.map(() => '?').join(', ');
+    const total = (this.db.prepare(`SELECT COUNT(*) AS n FROM task_notes WHERE task_id IN (${marks})`).get(...taskIds) as Row).n as number;
+    const notes = this.db
+      .prepare(`SELECT * FROM task_notes WHERE task_id IN (${marks}) AND at < ? ORDER BY at DESC, rowid DESC LIMIT ?`)
+      .all(...taskIds, opts.before ? iso(opts.before) : '9999', opts.limit ?? 20)
+      .map(toNote);
+    return { total, notes };
   }
 
   createTask(input: TaskInput & { title: string }): Task {
@@ -426,8 +587,8 @@ export class Store {
       .prepare(
         `INSERT INTO tasks (id, title, notes, status, priority, estimate_min, due_at, created_at, completed_at,
            project_id, checklist, waiting_on, follow_up_at, links, contact, source, external_ref, recurrence, series_id, show_from,
-           pinned_at, after_task_id, min_chunk_min, no_split)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           pinned_at, after_task_id, min_chunk_min, no_split, labels)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -454,6 +615,7 @@ export class Store {
         input.afterTaskId ?? null,
         input.minChunkMin ?? null,
         input.noSplit ? 1 : 0,
+        JSON.stringify(cleanLabels(input.labels)),
       );
     return this.getTask(id)!;
   }
@@ -471,7 +633,7 @@ export class Store {
         `UPDATE tasks SET title = ?, notes = ?, status = ?, priority = ?, estimate_min = ?,
          due_at = ?, completed_at = ?, project_id = ?, checklist = ?, waiting_on = ?, follow_up_at = ?, links = ?,
          contact = ?, source = ?, external_ref = ?, recurrence = ?, series_id = ?, show_from = ?,
-         pinned_at = ?, after_task_id = ?, min_chunk_min = ?, no_split = ? WHERE id = ?`,
+         pinned_at = ?, after_task_id = ?, min_chunk_min = ?, no_split = ?, labels = ? WHERE id = ?`,
       )
       .run(
         next.title,
@@ -497,6 +659,7 @@ export class Store {
         next.afterTaskId ?? null,
         next.minChunkMin ?? null,
         next.noSplit ? 1 : 0,
+        JSON.stringify(cleanLabels(next.labels)),
         id,
       );
     return this.getTask(id);

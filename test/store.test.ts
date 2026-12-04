@@ -22,9 +22,15 @@ describe('schema migrations', () => {
     const store = new Store(path);
     expect(store.schemaVersion).toBeGreaterThanOrEqual(1);
     expect(store.getTask('t1')).toMatchObject({ title: 'Old task', checklist: [], projectId: null });
+    // Labels, the activity log, briefs and journals arrive on an old database with nothing lost.
+    expect(store.getTask('t1')).toMatchObject({ labels: [], activity: [], activityCount: 0 });
+    store.addTaskNote({ taskId: 't1', text: 'Still here', author: 'user' });
+    expect(store.createProject({ name: 'House' })).toMatchObject({ brief: '', journal: [] });
     const version = store.schemaVersion;
     store.db.close();
-    expect(new Store(path).schemaVersion).toBe(version);
+    const again = new Store(path);
+    expect(again.schemaVersion).toBe(version);
+    expect(again.getTask('t1')!.activity.map((n) => n.text)).toEqual(['Still here']);
   });
 });
 

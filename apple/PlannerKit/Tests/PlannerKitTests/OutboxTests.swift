@@ -36,6 +36,43 @@ final class OutboxTests: XCTestCase {
         XCTAssertNil(decoded.projectId)
     }
 
+    func testANoteAddedOfflineShowsAtOnceAndIsSentOnceWithItsOwnId() async throws {
+        var bodies: [[String: Any]] = []
+        stub.on("POST", "/api/tasks/t1/notes") { request in
+            bodies.append((try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:])
+            return (200, #"{"id":"n-1","taskId":"t1","at":"2026-12-03T15:00:00.000Z","author":"user","text":"Rep says Thursday"}"#)
+        }
+        let kind = PendingChange.Kind.addTaskNote(taskId: "t1", noteId: "n-1", text: "Rep says Thursday")
+        var state = try PlannerJSON.decoder().decode(AppState.self, from: Data(Fixture.state.utf8))
+        let before = state.tasks.first { $0.id == "t1" }!.activityCount
+        Outbox.apply(kind, to: &state, now: date("2026-12-03T15:00:00Z"))
+        Outbox.apply(kind, to: &state, now: date("2026-12-03T15:00:00Z"))
+        let task = state.tasks.first { $0.id == "t1" }!
+        XCTAssertEqual(task.activity.first?.text, "Rep says Thursday")
+        XCTAssertEqual(task.activity.first?.authorName, "You")
+        XCTAssertEqual(task.activityCount, before + 1, "shown once, however often it is applied")
+
+        // It survives the trip to disk, and goes out with the id made on the device.
+        let change = try PlannerJSON.decoder().decode(PendingChange.self, from: PlannerJSON.encoder().encode(PendingChange(kind)))
+        XCTAssertEqual(change.kind, kind)
+        let engine = makeEngine()
+        engine.enqueue(change)
+        let report = try await engine.sync()
+        XCTAssertEqual(report.changesSent, 1)
+        XCTAssertEqual(bodies.count, 1)
+        XCTAssertEqual(bodies.first?["id"] as? String, "n-1")
+        XCTAssertEqual(bodies.first?["text"] as? String, "Rep says Thursday")
+    }
+
+    func testParkingATaskGivesItsFutureBlocksBack() throws {
+        var state = try PlannerJSON.decoder().decode(AppState.self, from: Data(Fixture.state.utf8))
+        let now = date("2020-01-01T00:00:00Z")
+        Outbox.apply(.updateTask(id: "t1", patch: TaskPatch(status: .someday)), to: &state, now: now)
+        XCTAssertEqual(state.tasks.first { $0.id == "t1" }?.status, .someday)
+        XCTAssertNil(state.tasks.first { $0.id == "t1" }?.completedAt)
+        XCTAssertFalse(state.events.contains { $0.taskId == "t1" && $0.startAt > now })
+    }
+
     func testKeepsChangesInOrderWhileOfflineThenSendsThem() async throws {
         var online = false
         var sent: [String] = []

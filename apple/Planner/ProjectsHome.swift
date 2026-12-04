@@ -296,6 +296,8 @@ struct ProjectDetailView: View {
     @State private var adding = false
     @State private var scheduling = false
     @State private var showDone = false
+    @State private var showSomeday = false
+    @State private var showBrief = false
     @FocusState private var addFocused: Bool
 
     private var project: Project? { model.project(id: projectId) }
@@ -306,6 +308,19 @@ struct ProjectDetailView: View {
             Section {
                 header(s)
                 quickAdd
+            }
+
+            if let project, !project.brief.isEmpty {
+                Section("Brief") {
+                    Text(project.brief)
+                        .font(.subheadline)
+                        .lineLimit(showBrief ? nil : 4)
+                        .textSelection(.enabled)
+                    if project.brief.count > 100 || project.brief.filter(\.isNewline).count > 2 {
+                        Button(showBrief ? "Show Less" : "Show More") { withAnimation(.planner) { showBrief.toggle() } }
+                            .font(.subheadline)
+                    }
+                }
             }
 
             if !s.overdue.isEmpty {
@@ -347,6 +362,17 @@ struct ProjectDetailView: View {
                 Section("Waiting on others") { rows(s.waiting) }
             }
 
+            let someday = model.somedayTasks.filter { $0.projectId == projectId }
+            if !someday.isEmpty {
+                Section(isExpanded: $showSomeday) {
+                    ForEach(someday) { task in
+                        SomedayRow(task: task, showProject: false, onOpen: { openTask = task })
+                    }
+                } header: {
+                    DisclosureHeader(title: "Someday", count: someday.count, isExpanded: showSomeday) { showSomeday.toggle() }
+                }
+            }
+
             if !s.doneThisWeek.isEmpty {
                 Section(isExpanded: $showDone) {
                     rows(s.doneThisWeek)
@@ -354,6 +380,8 @@ struct ProjectDetailView: View {
                     Text("Done this week (\(s.doneThisWeek.count))")
                 }
             }
+
+            if let project { JournalSection(project: project) }
         }
         .navigationTitle(project?.label ?? "No project")
         .refreshable { await model.sync() }

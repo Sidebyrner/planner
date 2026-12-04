@@ -383,6 +383,64 @@ describe('MCP server', () => {
     return res.isError ? { error: text } : JSON.parse(text);
   };
 
+  it('runs a board check-in: notes, parked and watched cards, labels, brief and journal', async () => {
+    const client = await connectClient();
+    const project = await call(client, 'create_project', { name: "Rosie's", brief: 'Win back lapsed regulars.' });
+    expect(project.brief).toBe('Win back lapsed regulars.');
+    const card = await call(client, 'create_task', { title: 'Halloween poster', project: '#rosies', labels: ['Halloween'], notes: 'A3' });
+    const watch = await call(client, 'create_task', { title: 'Review count on GBP', project: '#rosies', status: 'someday', labels: ['gbp', 'watch'] });
+    expect(card.labels).toEqual(['halloween']);
+    expect(watch.status).toBe('someday');
+
+    // A rerun of the same check replaces its own note and its own journal entry.
+    for (const text of ['[Thu 12/3] At risk: not printed', '[Thu 12/3] At risk: printing Friday']) {
+      const note = await call(client, 'add_task_note', { id: card.id, text, key: 'ck-2026-12-03' });
+      expect(note).toMatchObject({ author: 'claude', taskId: card.id, key: 'ck-2026-12-03' });
+      await call(client, 'add_project_entry', { project: "Rosie's", key: 'ck-2026-12-03', label: 'Thursday check', summary: text });
+    }
+    const read = await call(client, 'get_task', { id: card.id });
+    expect(read).toMatchObject({ notes: 'A3', project: "Rosie's", activityCount: 1, overdue: false, labels: ['halloween'] });
+    expect(read.activity.map((n: any) => n.text)).toEqual(['[Thu 12/3] At risk: printing Friday']);
+    expect((await call(client, 'get_task', { id: 'missing' })).error).toMatch(/No task/);
+
+    const parked = await call(client, 'update_task', { id: card.id, status: 'someday' });
+    expect(parked.status).toBe('someday');
+    expect((await call(client, 'list_tasks', { project: '#rosies' })).map((t: any) => t.id)).toEqual([]);
+    expect((await call(client, 'list_tasks', { status: 'someday', labels: ['WATCH'] })).map((t: any) => t.id)).toEqual([watch.id]);
+    expect((await call(client, 'get_agenda')).openTasksByProject).toEqual([]);
+
+    const got = await call(client, 'get_project', { project: '#rosies' });
+    expect(got).toMatchObject({ project: { brief: 'Win back lapsed regulars.' }, someday: 2, open: [] });
+    expect(got.project.journal).toMatchObject([{ label: 'Thursday check', summary: '[Thu 12/3] At risk: printing Friday', author: 'claude' }]);
+    const journal = await call(client, 'list_project_entries', { project: '#rosies' });
+    expect(journal.total).toBe(1);
+    expect((await call(client, 'update_project', { project: '#rosies', brief: 'New brief' })).brief).toBe('New brief');
+
+    const review = await call(client, 'weekly_review');
+    expect(review).toMatchObject({ someday: 2, watching: [{ id: watch.id, title: 'Review count on GBP' }], overdue: [] });
+  });
+
+  it('lets the apps read and add to a task log and read a project journal', async () => {
+    const task = (await api('POST', '/api/tasks', { title: 'Order kegs', labels: ['Bar'] })).body;
+    expect(task).toMatchObject({ labels: ['bar'], activity: [], activityCount: 0 });
+    const sent = { text: 'Rep says Thursday', id: 'phone-note-0001' };
+    expect((await api('POST', `/api/tasks/${task.id}/notes`, sent)).body).toMatchObject({ author: 'user', text: 'Rep says Thursday' });
+    await api('POST', `/api/tasks/${task.id}/notes`, sent);
+    expect((await api('POST', `/api/tasks/${task.id}/notes`, { text: '  ' })).status).toBe(400);
+    expect((await api('POST', '/api/tasks/nope/notes', { text: 'Hi' })).status).toBe(404);
+    expect((await api('GET', `/api/tasks/${task.id}/notes?limit=5`)).body).toMatchObject({ total: 1, notes: [{ id: 'phone-note-0001' }] });
+
+    const parked = (await api('PATCH', `/api/tasks/${task.id}`, { status: 'someday' })).body;
+    expect(parked.status).toBe('someday');
+    const state = (await api('GET', '/api/state')).body;
+    expect(state.tasks.find((t: any) => t.id === task.id)).toMatchObject({ status: 'someday', activityCount: 2 });
+
+    const project = (await api('POST', '/api/projects', { name: 'Bar', brief: 'Keep the taps full.' })).body;
+    expect(project.brief).toBe('Keep the taps full.');
+    expect((await api('PATCH', `/api/projects/${project.id}`, { brief: '' })).body.brief).toBe('');
+    expect((await api('GET', `/api/projects/${project.id}/entries`)).body).toEqual({ total: 0, entries: [] });
+  });
+
   it('lets an agent capture, plan and complete work end to end', async () => {
     const client = await connectClient();
     const tools = (await client.listTools()).tools.map((t) => t.name);
