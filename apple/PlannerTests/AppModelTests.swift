@@ -45,6 +45,22 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(m.blocksToReview(now: now).map(\.id), ["ended"])
     }
 
+    func testNextBlockIsTheSoonestUnfinishedOneAndFollowsNewState() throws {
+        let m = model()
+        let now = Date()
+        m.restore(try state(tasks: [try task("t")], events: [
+            try block("later", task: "t", start: now.addingTimeInterval(5 * 3600), minutes: 60),
+            try block("past", task: "t", start: now.addingTimeInterval(-5 * 3600), minutes: 60),
+            try block("soon", task: "t", start: now.addingTimeInterval(3600), minutes: 30),
+        ]))
+        let t = try task("t")
+        XCTAssertEqual(m.nextBlock(for: t)?.id, "soon")
+        XCTAssertEqual(m.remainingMinutes(t), 0, "90 booked minutes cover the 60 estimated")
+        m.restore(try state(tasks: [t], events: []))
+        XCTAssertNil(m.nextBlock(for: t), "the index is rebuilt when the state changes")
+        XCTAssertEqual(m.remainingMinutes(t), 60)
+    }
+
     func testParkedTasksStayOffTheOpenListsAndTheBoard() throws {
         let m = model()
         m.restore(try state(tasks: [try task("open"), try task("idea", status: .someday), try task("held", status: .waiting)], events: []))
