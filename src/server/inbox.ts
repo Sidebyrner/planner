@@ -169,6 +169,7 @@ export class Inbox {
         unread: labels.has('UNREAD'),
         messageCount: messages.length,
         flagged: labels.has('STARRED') || (!!captureLabel && labels.has(captureLabel)),
+        important: labels.has('IMPORTANT'),
         taskId: null,
         lastFromMe: parseAddress(header(last, 'From')).email === me,
       };

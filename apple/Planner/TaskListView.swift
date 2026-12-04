@@ -21,8 +21,11 @@ struct TaskListView: View {
     @State private var pickingProject = false
     @State private var showDone = false
     @State private var showSomeday = false
-    /// What's typed in the bottom bar: it filters the list and becomes a task on return.
-    @State private var text = ""
+    /// The iPhone's add dock, shared by every tab. Nil on Mac and iPad, where the list has its own field.
+    @Environment(AddDock.self) private var dock: AddDock?
+    /// What's typed in the bottom field: it filters the list and becomes a task on return.
+    @State private var ownText = ""
+    private var text: String { dock?.text ?? ownText }
     @FocusState private var searching: Bool
     @State private var justBooked: Booked?
 
@@ -40,17 +43,9 @@ struct TaskListView: View {
         }
     }
 
-    /// The words to search for: what's typed, minus #project and @person tags.
-    private var searchWords: [String] {
-        text.lowercased().split(separator: " ").map(String.init).filter { !$0.hasPrefix("#") && !$0.hasPrefix("@") }
-    }
+    private var searchWords: [String] { AppModel.searchWords(text) }
 
-    private func found(_ task: PlannerTask) -> Bool {
-        let words = searchWords
-        guard !words.isEmpty else { return true }
-        let haystack = (task.title + " " + task.notes + " " + (task.waitingOn ?? "") + " " + task.checklist.map(\.text).joined(separator: " ")).lowercased()
-        return words.allSatisfy { haystack.contains($0) }
-    }
+    private func found(_ task: PlannerTask) -> Bool { AppModel.task(task, matches: searchWords) }
 
     var body: some View {
         let base = (model.openTasks + model.waitingTasks).filter { inProject($0) && found($0) }
@@ -75,15 +70,19 @@ struct TaskListView: View {
             Task { await model.addDropped(items) }
             return !items.isEmpty
         }
-        // Room for the floating bar, so the last rows can scroll clear of it.
-        .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 66) }
+        // Room for the floating field, so the last rows can scroll clear of it (the iPhone's
+        // dock is kept clear by the tab container).
+        .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: dock == nil ? 66 : 0) }
         // Drawn on top of the list (an inset alone let taps fall through to the rows below).
         .overlay(alignment: .bottom) {
             VStack(spacing: 8) {
                 if let justBooked { bookedToast(justBooked) }
-                TaskSearchBar(text: $text, focused: $searching, matches: visible.count)
+                if dock == nil {
+                    TaskSearchBar(text: $ownText, focused: $searching, matches: visible.count)
+                }
             }
         }
+        .onChange(of: visible.count, initial: true) { _, count in dock?.matches = count }
         .animation(.planner, value: justBooked)
         .sheet(item: $openTask) { TaskDetailView(task: $0) }
         .sheet(isPresented: $pickingProject) { ProjectPicker(filter: $filter) }
