@@ -85,11 +85,13 @@ Claude Code:
 claude mcp add --transport http planner https://YOUR-APP.fly.dev/mcp --header "Authorization: Bearer YOUR_MCP_TOKEN"
 ```
 
-Tools: `get_agenda`, `get_now`, `list_tasks`, `create_task`, `update_task`, `delete_task`, `set_checklist`, `check_item`, `list_waiting`, `list_projects`, `create_project`, `update_project`, `get_project`, `delete_project`, `plan_week`, `weekly_review`, `get_insights`, `list_events`, `create_event`, `update_event`, `delete_event`, `ignore_event`, `find_free_slots`, `propose_schedule`, `apply_schedule`, `auto_schedule`, `make_room`, `reschedule_missed`, `capture`, `get_settings`, `update_settings`, `mark_block`, and with Gmail connected `list_inbox`, `read_email_thread`, `reply_to_email` (sends real email), `archive_email`, `email_to_task`. Prompts: `plan_my_day`, `weekly_review`, `triage_inbox`.
+Tools: `get_agenda`, `get_now`, `list_tasks`, `create_task`, `update_task`, `delete_task`, `set_checklist`, `check_item`, `get_task`, `add_task_note`, `list_waiting`, `list_projects`, `create_project`, `update_project`, `get_project`, `add_project_entry`, `list_project_entries`, `delete_project`, `plan_week`, `weekly_review`, `get_insights`, `list_events`, `create_event`, `update_event`, `delete_event`, `ignore_event`, `find_free_slots`, `propose_schedule`, `apply_schedule`, `auto_schedule`, `make_room`, `reschedule_missed`, `capture`, `get_settings`, `update_settings`, `mark_block`, and with Gmail connected `list_inbox`, `read_email_thread`, `reply_to_email` (sends real email), `archive_email`, `email_to_task`. Prompts: `plan_my_day`, `weekly_review`, `triage_inbox`.
 
 Besides `MCP_TOKEN`, you can make agent tokens in the web app's Settings › Access, each read-and-change or **read only** (a read-only token only sees the tools that change nothing). Each token, device and connector can be revoked there, and each is limited to 300 requests a minute.
 
 Set `WEBHOOK_URL` (and optionally `WEBHOOK_SECRET`) to get a `block.started` POST as each task block begins, with the block's tasks, the next unchecked step, links and contact. The body is signed in `X-Planner-Signature: sha256=<HMAC>`.
+
+For a regular check-in against one project, `list_tasks` takes `compact: true` (short rows), `overdue`, `dueBefore` / `dueAfter`, `labels` and `excludeProjects`. Tasks and projects carry a `version`; `update_task`, `set_checklist` and `update_project` accept `ifVersion` and refuse the write, changing nothing, if the version has moved on. Dated updates go in a task's activity log (`add_task_note`) and a project's journal (`add_project_entry`) rather than in `notes`.
 
 Then ask things like "what's on my plate today?", "add a 2-hour task to draft the winter menu, due Tuesday, and find time for it", or "I'm out Thursday afternoon, move my blocks".
 
@@ -178,9 +180,15 @@ The server copies its database once a night (between 02:00 and 06:00 server time
 
 To restore one, stop the server, replace `DATABASE_PATH` with the copy (and delete any `planner.db-wal` and `planner.db-shm` beside it), and start it again.
 
+Database changes run once each when the server starts and only add columns and tables, so an older build still opens a newer database. One thing to do before going back to a build from before the `someday` status: move parked tasks back to the open list, because the older build and older app treat a status they don't know as open and would start scheduling them.
+
+```bash
+sqlite3 "$DATABASE_PATH" "UPDATE tasks SET status='todo' WHERE status='someday'"
+```
+
 Three endpoints, behind the same sign-in as the rest of `/api`:
 
-- `GET /api/export`: everything as one JSON file (tasks, events and projects as their database rows, plus settings). Google and Gmail tokens and sign-in state are left out, so after moving to a new server you connect Google again. The web app's Settings has an **Export data** link to it.
+- `GET /api/export`: everything as one JSON file (tasks, their notes, events, projects and their journals as database rows, plus settings). Google and Gmail tokens and sign-in state are left out, so after moving to a new server you connect Google again. The web app's Settings has an **Export data** link to it.
 - `POST /api/import`: loads an export (sent as the JSON body) into an empty Planner. If there are already tasks, events or projects it refuses with 409; add `?replace=true` to wipe them and load the export instead. All or nothing.
 - `POST /api/backup`: takes a database copy now and returns its file name.
 

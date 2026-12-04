@@ -12,6 +12,8 @@ public struct PendingChange: Codable, Hashable, Sendable, Identifiable {
         case capture(text: String)
         /// A task with its fields set already (from the share sheet, a dropped link).
         case createTask(draft: TaskDraft)
+        /// An entry for a task's activity log. `noteId` is made here, so sending it twice adds it once.
+        case addTaskNote(taskId: String, noteId: String, text: String)
     }
 
     public var id: UUID
@@ -62,6 +64,11 @@ public enum Outbox {
                     state.tasks[j].completedAt = now
                 }
             }
+        case let .addTaskNote(taskId, noteId, text):
+            guard let i = state.tasks.firstIndex(where: { $0.id == taskId }),
+                  !state.tasks[i].activity.contains(where: { $0.id == noteId }) else { return }
+            state.tasks[i].activity.insert(TaskNote(id: noteId, taskId: taskId, at: now, author: "user", text: text), at: 0)
+            state.tasks[i].activityCount += 1
         case .capture, .createTask:
             break // New tasks get their id from the server; they show up after the next sync.
         }
@@ -87,6 +94,7 @@ extension TaskPatch {
         if let links { task.links = links }
         if let contact { task.contact = contact }
         if let recurrence { task.recurrence = recurrence }
+        if let labels { task.labels = labels }
     }
 }
 
@@ -105,6 +113,8 @@ extension PlannerAPI {
             _ = try await capture(text)
         case let .createTask(draft):
             _ = try await createTask(draft)
+        case let .addTaskNote(taskId, noteId, text):
+            _ = try await addTaskNote(taskId: taskId, noteId: noteId, text: text)
         }
         return nil
     }

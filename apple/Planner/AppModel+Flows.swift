@@ -266,6 +266,8 @@ extension AppModel {
         case .done: .done
         case .waiting: .waiting
         case .todo: nextBlock(for: task) != nil ? .scheduled : .todo
+        // Parked tasks stay off the board (its columns are built from open, waiting and done tasks).
+        case .someday: .todo
         }
     }
 

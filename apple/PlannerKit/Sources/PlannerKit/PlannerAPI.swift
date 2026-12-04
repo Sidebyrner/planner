@@ -76,6 +76,27 @@ public struct PlannerAPI: Sendable {
         _ = try await call("DELETE", "api/tasks/\(id)", as: OK.self)
     }
 
+    /// Adds an entry to a task's activity log. The same `noteId` sent again changes nothing.
+    public func addTaskNote(taskId: String, noteId: String, text: String) async throws -> TaskNote {
+        struct Body: Encodable { var id: String; var text: String }
+        return try await call("POST", "api/tasks/\(taskId)/notes", body: Body(id: noteId, text: text))
+    }
+
+    /// A task's activity log, newest first; `before` pages back to older entries.
+    public func taskNotes(taskId: String, before: Date? = nil, limit: Int = 50) async throws -> TaskNotePage {
+        try await call("GET", "api/tasks/\(taskId)/notes?\(Self.page(before: before, limit: limit))")
+    }
+
+    /// A project's journal, newest first; `before` pages back to older entries.
+    public func projectEntries(projectId: String, before: Date? = nil, limit: Int = 30) async throws -> ProjectEntryPage {
+        try await call("GET", "api/projects/\(projectId)/entries?\(Self.page(before: before, limit: limit))")
+    }
+
+    private static func page(before: Date?, limit: Int) -> String {
+        let cursor = before.map { "&before=\(PlannerJSON.format($0).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")" } ?? ""
+        return "limit=\(limit)\(cursor)"
+    }
+
     public func createEvent(_ draft: EventDraft) async throws -> CalEvent {
         try await call("POST", "api/events", body: draft)
     }

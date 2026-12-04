@@ -55,6 +55,7 @@ export function Tasks({ tasks, events, projects, litTaskId, onHoverTask, onToggl
   const waiting = visible
     .filter((t) => t.status === 'waiting')
     .sort((a, b) => (a.followUpAt ?? '9').localeCompare(b.followUpAt ?? '9'));
+  const someday = visible.filter((t) => t.status === 'someday').sort((a, b) => a.title.localeCompare(b.title));
   const done = visible
     .filter((t) => t.status === 'done')
     .sort((a, b) => (b.completedAt ?? '').localeCompare(a.completedAt ?? ''))
@@ -155,6 +156,28 @@ export function Tasks({ tasks, events, projects, litTaskId, onHoverTask, onToggl
                     {filter === 'all' && <ProjectChip project={t.projectId ? projects.get(t.projectId) : undefined} />}
                     <span>{t.waitingOn ? `Waiting on ${t.waitingOn}` : 'Waiting'}</span>
                     {t.followUpAt && <span>follow up {fmtWhen(t.followUpAt)}</span>}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      {someday.length > 0 && (
+        <details className="waiting">
+          <summary>Someday ({someday.length})</summary>
+          <ul className="task-list">
+            {someday.map((t) => (
+              <li key={t.id} className="task is-waiting" style={projectStyle(t.projectId ? projects.get(t.projectId) : undefined)}>
+                <span className="wait-icon" aria-hidden="true">💤</span>
+                <button className="task-main" onClick={() => onOpen(t)}>
+                  <span className="task-title">{t.title}</span>
+                  <span className="task-meta">
+                    {filter === 'all' && <ProjectChip project={t.projectId ? projects.get(t.projectId) : undefined} />}
+                    {t.labels.map((l) => (
+                      <span key={l}>+{l}</span>
+                    ))}
                   </span>
                 </button>
               </li>

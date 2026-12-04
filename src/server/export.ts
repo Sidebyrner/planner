@@ -14,12 +14,17 @@ export interface ExportData {
   tasks: Record<string, unknown>[];
   events: Record<string, unknown>[];
   projects: Record<string, unknown>[];
+  /** Task activity logs and project journals. Exports from before they existed have neither. */
+  task_notes?: Record<string, unknown>[];
+  project_entries?: Record<string, unknown>[];
   settings: Settings;
 }
 
-// Order matters for import: events point at tasks.
-const TABLES = ['projects', 'tasks', 'events'] as const;
+// Order matters for import: events and notes point at tasks, journal entries at projects.
+const TABLES = ['projects', 'tasks', 'events', 'task_notes', 'project_entries'] as const;
 type Table = (typeof TABLES)[number];
+/** Tables an older export may not have. */
+const OPTIONAL = new Set<Table>(['task_notes', 'project_entries']);
 
 export class ImportRefused extends Conflict {}
 
@@ -35,6 +40,8 @@ export function exportData(store: Store, now = new Date()): ExportData {
     projects: rows('projects'),
     tasks: rows('tasks'),
     events: rows('events'),
+    task_notes: rows('task_notes'),
+    project_entries: rows('project_entries'),
     settings: store.getSettings(),
   };
 }
@@ -51,19 +58,20 @@ export function hasData(store: Store): boolean {
 export function importData(store: Store, data: ExportData, opts: { replace?: boolean } = {}): Record<Table, number> {
   if (data?.app !== 'planner' || data.version !== 1) throw new ImportRefused('This is not a Planner export (version 1).');
   for (const t of TABLES) {
+    if (data[t] === undefined && OPTIONAL.has(t)) continue;
     if (!Array.isArray(data[t])) throw new ImportRefused(`The export has no ${t} list.`);
   }
   if (!opts.replace && hasData(store)) {
     throw new ImportRefused('This Planner already has data. Import with ?replace=true to wipe it and load the export instead.');
   }
 
-  const counts = { projects: 0, tasks: 0, events: 0 };
+  const counts: Record<Table, number> = { projects: 0, tasks: 0, events: 0, task_notes: 0, project_entries: 0 };
   store.transaction(() => {
     // Children first when wiping.
     for (const t of [...TABLES].reverse()) store.db.exec(`DELETE FROM ${t}`);
     for (const t of TABLES) {
       const have = columns(store, t);
-      for (const row of data[t]) {
+      for (const row of data[t] ?? []) {
         if (!row || typeof row !== 'object') throw new ImportRefused(`A row in ${t} is not an object.`);
         // Only columns this database knows, so a hand-edited file can't inject SQL through a key.
         const keys = Object.keys(row).filter((k) => have.includes(k));
