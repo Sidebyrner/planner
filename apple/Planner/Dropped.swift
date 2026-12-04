@@ -53,4 +53,35 @@ extension AppModel {
         }
         return added
     }
+
+    /// Planner tasks dragged onto a project in the source list move to it (`nil` is No project).
+    /// Anything that isn't a task link is left alone. Returns how many moved.
+    @discardableResult
+    func moveDropped(_ items: [String], toProject projectId: String?) async -> Int {
+        var moved = 0
+        for id in Self.taskIds(in: items) {
+            guard let task = task(id: id), task.projectId != projectId else { continue }
+            if await update(task, TaskPatch(projectId: .some(projectId))) { moved += 1 }
+        }
+        return moved
+    }
+
+    /// The tasks among dragged items: `planner://task/<id>` links, as task rows drag them.
+    static func taskIds(in items: [String]) -> [String] {
+        items.compactMap { raw in
+            guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)), case .task(let id)? = PlannerLink(url) else { return nil }
+            return id
+        }
+    }
+
+    /// Whether a task belongs in one of the task list's scopes.
+    func inScope(_ task: PlannerTask, _ scope: TaskScope) -> Bool {
+        switch scope {
+        case .all: true
+        case .today: [.overdue, .today].contains(group(for: task))
+        case .unbooked: !task.isWaiting && task.waitingOn == nil && nextBlock(for: task) == nil
+        case .waiting: task.waitingOn != nil
+        case .someday: task.isSomeday
+        }
+    }
 }

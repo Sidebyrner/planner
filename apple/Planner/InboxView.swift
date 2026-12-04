@@ -7,6 +7,13 @@ import SwiftUI
 struct InboxView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
+    /// Priority (Important, starred, waiting) or everything in Primary. Remembered.
+    @AppStorage("inbox.show") private var show = Show.priority
+
+    enum Show: String, CaseIterable, Identifiable {
+        case priority = "Priority", all = "All"
+        var id: Self { self }
+    }
 
     var body: some View {
         Group {
@@ -28,10 +35,18 @@ struct InboxView: View {
     }
 
     private var list: some View {
-        let people = model.inbox.people.filter(matches)
+        let people = model.inbox.people.filter { matches($0) && (show == .all || model.isPriority($0)) }
         let waiting = people.filter { !model.tasks(for: $0).filter { $0.waitingOn != nil }.isEmpty }
         let rest = people.filter { p in !waiting.contains { $0.id == p.id } }
         return List {
+            Picker("Show", selection: $show.animation(.planner)) {
+                ForEach(Show.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
+            .sensoryFeedback(.selection, trigger: show)
             if let error = model.inbox.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
@@ -47,6 +62,14 @@ struct InboxView: View {
                         HStack(spacing: 8) {
                             ProgressView()
                             Text("Loading your inbox…").foregroundStyle(.secondary)
+                        }
+                    } else if query.isEmpty && show == .priority && !model.inbox.people.isEmpty {
+                        ContentUnavailableView {
+                            Label("Nothing pressing", systemImage: "star")
+                        } description: {
+                            Text("No Important or starred email, and no one you're waiting on.")
+                        } actions: {
+                            Button("Show All") { withAnimation(.planner) { show = .all } }
                         }
                     } else if query.isEmpty {
                         ContentUnavailableView("Inbox clear", systemImage: "tray", description: Text("No email in your Primary inbox from the last 30 days."))

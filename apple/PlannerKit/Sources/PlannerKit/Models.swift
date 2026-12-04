@@ -706,6 +706,8 @@ public struct InboxThread: Codable, Hashable, Sendable, Identifiable {
     public var messageCount: Int
     /// Starred or carrying the Planner label (it becomes a task). Optional for older servers.
     public var flagged: Bool? = nil
+    /// Gmail marked it Important. Nil from servers that don't say.
+    public var important: Bool? = nil
     /// The open task made from this thread.
     public var taskId: String? = nil
     /// You wrote the last message.

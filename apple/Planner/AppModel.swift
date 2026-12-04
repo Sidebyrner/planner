@@ -85,7 +85,18 @@ final class AppModel {
 
     // MARK: What the UI shows
 
-    private(set) var state: AppState?
+    private(set) var state: AppState? { didSet { indexBlocks() } }
+    /// Each task's blocks, soonest first, rebuilt when the state changes. Rows ask for a task's
+    /// next block several times each; scanning every event for that froze long lists.
+    @ObservationIgnored private var blocksByTask: [String: [CalEvent]] = [:]
+    /// The Quick blocks each task shares, by task.
+    @ObservationIgnored private var quickBlocksByTask: [String: [CalEvent]] = [:]
+    /// Finished, sized tasks with their title words, and each task's guessed length: the
+    /// guesses compare titles across every finished task, too slow to redo for each row.
+    @ObservationIgnored var sizedDone: [(task: PlannerTask, words: Set<String>)]?
+    @ObservationIgnored var likelyCache: [String: Int] = [:]
+    /// Today's free stretches as of a minute, so every row's "7 AM" chip shares one pass.
+    @ObservationIgnored var gapsCache: (minute: Int, gaps: [Gap])?
     var proposal: ScheduleProposal?
     private(set) var isSyncing = false
     /// When a sync last went through, kept across launches for the "Last synced" note.
@@ -471,7 +482,20 @@ final class AppModel {
 
     func nextBlock(for task: PlannerTask) -> CalEvent? {
         let now = Date()
-        return state?.events.filter { $0.taskId == task.id && $0.endAt > now }.min { $0.startAt < $1.startAt }
+        return blocksByTask[task.id]?.first { $0.endAt > now }
+    }
+
+    private func indexBlocks() {
+        var mine: [String: [CalEvent]] = [:], quick: [String: [CalEvent]] = [:]
+        for event in state?.events ?? [] {
+            if let id = event.taskId { mine[id, default: []].append(event) }
+            for id in event.taskIds { quick[id, default: []].append(event) }
+        }
+        blocksByTask = mine.mapValues { $0.sorted { $0.startAt < $1.startAt } }
+        quickBlocksByTask = quick
+        sizedDone = nil
+        likelyCache = [:]
+        gapsCache = nil
     }
 
     func task(id: String?) -> PlannerTask? {
@@ -640,9 +664,8 @@ final class AppModel {
 
     /// Minutes of a task not yet covered by a future block (a Quick block covers its tasks entirely).
     func remainingMinutes(_ task: PlannerTask, now: Date = Date()) -> Int {
-        let future = (state?.events ?? []).filter { $0.endAt > now }
-        if future.contains(where: { $0.taskIds.contains(task.id) }) { return 0 }
-        let booked = future.filter { $0.taskId == task.id }.reduce(0.0) { $0 + $1.endAt.timeIntervalSince(max($1.startAt, now)) / 60 }
+        if quickBlocksByTask[task.id]?.contains(where: { $0.endAt > now }) == true { return 0 }
+        let booked = (blocksByTask[task.id] ?? []).filter { $0.endAt > now }.reduce(0.0) { $0 + $1.endAt.timeIntervalSince(max($1.startAt, now)) / 60 }
         return max(0, task.estimateMin - Int(booked))
     }
 

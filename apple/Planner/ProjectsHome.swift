@@ -5,6 +5,8 @@ import SwiftUI
 /// its page.
 struct ProjectsHomeView: View {
     @Environment(AppModel.self) private var model
+    /// Set where the caller shows the project page itself instead of pushing it (the source list on Mac and iPad).
+    var onOpen: ((String) -> Void)?
     @State private var adding = false
     @State private var query = ""
     @AppStorage("projects.sort") private var sort = ProjectSort.attention
@@ -31,24 +33,18 @@ struct ProjectsHomeView: View {
             } else {
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(items, id: \.project.id) { item in
-                        NavigationLink(value: item.project.id) {
-                            ProjectTile(project: item.project, summary: item.summary)
-                        }
-                        .buttonStyle(.pressable)
+                        link(item.project.id) { ProjectTile(project: item.project, summary: item.summary) }
                     }
                     let unfiled = model.summary(for: nil)
                     if query.isEmpty && unfiled.open + unfiled.waiting.count > 0 {
-                        NavigationLink(value: ProjectsHomeView.unfiledID) {
-                            ProjectTile(project: nil, summary: unfiled)
-                        }
-                        .buttonStyle(.pressable)
+                        link(ProjectsHomeView.unfiledID) { ProjectTile(project: nil, summary: unfiled) }
                     }
                     Button { adding = true } label: { newTile }
                         .buttonStyle(.pressable)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 120) // room above the floating buttons
+                .padding(.bottom, 24)
                 .animation(.planner, value: items.map(\.project.id))
             }
         }
@@ -75,6 +71,15 @@ struct ProjectsHomeView: View {
     }
 
     static let unfiledID = "__unfiled"
+
+    /// A tile that opens its project: a push on iPhone and iPad, `onOpen` where the caller shows the page itself.
+    @ViewBuilder private func link<Label: View>(_ id: String, @ViewBuilder label: () -> Label) -> some View {
+        if let onOpen {
+            Button { onOpen(id) } label: { label() }.buttonStyle(.pressable)
+        } else {
+            NavigationLink(value: id) { label() }.buttonStyle(.pressable)
+        }
+    }
 
     private var newTile: some View {
         VStack(spacing: 8) {
@@ -290,6 +295,9 @@ struct ProjectDetailView: View {
     @Environment(Router.self) private var router
     /// `nil` shows tasks with no project.
     let projectId: String?
+    /// The iPhone's add dock: it adds to this project while the page is showing, so the page
+    /// needs no add field of its own there.
+    @Environment(AddDock.self) private var dock: AddDock?
     @State private var openTask: PlannerTask?
     @State private var editing = false
     @State private var newTitle = ""
@@ -307,7 +315,7 @@ struct ProjectDetailView: View {
         List {
             Section {
                 header(s)
-                quickAdd
+                if dock == nil { quickAdd }
             }
 
             if let project, !project.brief.isEmpty {
@@ -384,6 +392,8 @@ struct ProjectDetailView: View {
             if let project { JournalSection(project: project) }
         }
         .navigationTitle(project?.label ?? "No project")
+        .onAppear { dock?.project = project }
+        .onDisappear { if dock?.project?.id == projectId { dock?.project = nil } }
         .refreshable { await model.sync() }
         .sheet(item: $openTask) { TaskDetailView(task: $0) }
         .sheet(isPresented: $editing) { ProjectEditor(project: project) }
