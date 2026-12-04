@@ -170,7 +170,19 @@ final class Router {
 
     /// The section on screen. A launch argument like `-PlannerTab routines` lands in
     /// UserDefaults, which is how screenshots and Siri ("What's next") open a specific screen.
-    var place: Place = Place(rawValue: UserDefaults.standard.string(forKey: "PlannerTab") ?? "") ?? .today
+    var place: Place = Router.launchPlace
+
+    /// What the source list (Mac, iPad) has selected. Kept in step with `place`, so an iPad
+    /// window that narrows to tabs lands on the matching tab.
+    var selection: SidebarItem = SidebarItem(Router.launchPlace) {
+        didSet {
+            if let place = selection.place, place != self.place { self.place = place }
+        }
+    }
+
+    private static var launchPlace: Place {
+        Place(rawValue: UserDefaults.standard.string(forKey: "PlannerTab") ?? "") ?? .today
+    }
 
     /// A full-screen page (a conversation) hides the tab bar and floating buttons.
     var chromeHidden = false
@@ -187,6 +199,7 @@ final class Router {
 
     func go(_ place: Place) {
         self.place = splitLayout && place == .calendar ? .today : place
+        if selection.place != self.place { selection = SidebarItem(self.place) }
     }
 
     /// A tab tapped: switch to it, or if it's already showing, go back to its first page.
@@ -216,6 +229,12 @@ final class Router {
     }
 
     func open(_ sheet: Sheet) {
+        // With a source list, Routines is a row in it, not a sheet.
+        if splitLayout, case .routines = sheet {
+            self.sheet = nil
+            selection = .routines
+            return
+        }
         // Swap sheets cleanly when one opens another (the + tray opening voice).
         if self.sheet != nil {
             self.sheet = nil
@@ -282,6 +301,7 @@ struct RouterSheets: ViewModifier {
 extension View {
     func routerSheets() -> some View { modifier(RouterSheets()) }
 }
+
 
 // MARK: - The floating + button (iPhone)
 

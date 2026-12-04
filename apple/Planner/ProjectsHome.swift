@@ -5,7 +5,7 @@ import SwiftUI
 /// its page.
 struct ProjectsHomeView: View {
     @Environment(AppModel.self) private var model
-    /// Set where the caller shows the project page itself instead of pushing it (the Mac sidebar).
+    /// Set where the caller shows the project page itself instead of pushing it (the source list on Mac and iPad).
     var onOpen: ((String) -> Void)?
     @State private var adding = false
     @State private var query = ""
@@ -509,39 +509,3 @@ struct ProjectDetailView: View {
         }
     }
 }
-
-#if os(macOS)
-/// Projects in the Mac sidebar. A page pushed on a stack inside the split view's sidebar column
-/// comes up empty on macOS, so the project page takes the grid's place here, under its own Back row.
-struct MacProjectsColumn: View {
-    @Environment(AppModel.self) private var model
-    @State private var openID: String?
-
-    var body: some View {
-        if let id = openID {
-            let projectId = id == ProjectsHomeView.unfiledID ? nil : id
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Button { openID = nil } label: { Label("Projects", systemImage: "chevron.left") }
-                        .buttonStyle(.borderless)
-                        .keyboardShortcut("[", modifiers: .command)
-                        .help("Back to all projects")
-                    Spacer()
-                    Text(model.project(id: projectId)?.label ?? "No project")
-                        .font(.headline)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                ProjectDetailView(projectId: projectId)
-            }
-            // A project deleted while its page is open goes back to the grid.
-            .onChange(of: projectId != nil && model.project(id: projectId) == nil) { _, gone in
-                if gone { openID = nil }
-            }
-        } else {
-            ProjectsHomeView(onOpen: { openID = $0 })
-        }
-    }
-}
-#endif
