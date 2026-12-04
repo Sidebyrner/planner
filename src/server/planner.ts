@@ -1,4 +1,4 @@
-import { seriesKey, type CalEvent, type Captured, type FreeSlot, type Project, type ScheduleProposal, type Settings, type Task } from '../shared/types.js';
+import { seriesKey, type CalEvent, type Captured, type FreeSlot, type Project, type ProjectEntry, type ScheduleProposal, type Settings, type Task, type TaskNote } from '../shared/types.js';
 import { matchProject, parseCapture, parseCaptureLines } from './capture.js';
 import { randomUUID } from 'node:crypto';
 import { Conflict, NotFound, UserError } from './errors.js';
@@ -30,11 +30,24 @@ export interface BlockDetail {
   }[];
 }
 
-/** Statuses that hold no reserved time: finishing or handing off gives future blocks back. */
-const RELEASES_TIME = new Set<Task['status']>(['done', 'waiting']);
+/** Statuses that hold no reserved time: finishing, handing off or parking gives future blocks back. */
+const RELEASES_TIME = new Set<Task['status']>(['done', 'waiting', 'someday']);
 
 export { NotFound } from './errors.js';
 export class ReadOnly extends Conflict {}
+
+/**
+ * A write pinned with ifVersion: refused, with nothing written, when the task or project has
+ * changed since the caller read it. No ifVersion means "write regardless", as before.
+ */
+function checkVersion(kind: 'task' | 'project', current: { version: number }, ifVersion: number | undefined): void {
+  if (ifVersion === undefined || ifVersion === current.version) return;
+  throw new Conflict(
+    `This ${kind} has changed since you read it: it is at version ${current.version}, and you sent ifVersion ${ifVersion}. ` +
+      'Nothing was written. Read it again and retry with the current version.',
+    { code: 'stale_version', details: { currentVersion: current.version } },
+  );
+}
 /** Asked to plan time before anyone has told Planner which timezone the user is in. */
 export class TimezoneUnset extends Conflict {}
 
@@ -72,7 +85,9 @@ export class Planner {
     return this.store.createProject(input);
   }
 
-  updateProject(id: string, patch: ProjectInput): Project {
+  updateProject(id: string, patch: ProjectInput, opts: { ifVersion?: number } = {}): Project {
+    const before = this.store.getProject(id);
+    if (before) checkVersion('project', before, opts.ifVersion);
     const project = this.store.updateProject(id, patch);
     if (!project) throw new NotFound(`No project with id ${id}`);
     return project;
@@ -98,10 +113,70 @@ export class Planner {
     if (projectId && !this.store.getProject(projectId)) throw new NotFound(`No project with id ${projectId}`);
   }
 
+  /** Adds a dated entry to a project's journal; the same key again replaces that entry. */
+  addProjectEntry(projectId: string, input: { summary: string; label?: string; key?: string | null; at?: string; author: ProjectEntry['author'] }): ProjectEntry {
+    this.checkProject(projectId);
+    const summary = input.summary.trim();
+    if (!summary) throw new UserError('A journal entry needs a summary.');
+    return this.store.addProjectEntry({ ...input, summary, label: input.label?.trim() ?? '', projectId });
+  }
+
+  listProjectEntries(projectId: string, opts: { limit?: number; before?: string } = {}): { total: number; entries: ProjectEntry[] } {
+    this.checkProject(projectId);
+    return this.store.listProjectEntries(projectId, opts);
+  }
+
+  // ---- task activity log
+
+  /**
+   * Adds a dated entry to a task's activity log. The log only grows: `notes` stays the
+   * editable description. The same key again replaces that entry.
+   */
+  addTaskNote(taskId: string, input: { text: string; author: TaskNote['author']; key?: string | null; id?: string }): TaskNote {
+    if (!this.store.getTask(taskId)) throw new NotFound(`No task with id ${taskId}`);
+    const text = input.text.trim();
+    if (!text) throw new UserError('A note needs some text.');
+    return this.store.addTaskNote({ ...input, text, taskId });
+  }
+
+  /**
+   * A task's log, newest first. A repeating task's log reads through the whole series (each
+   * entry says which instance it was written on), since every completion starts a new task.
+   */
+  listTaskNotes(taskId: string, opts: { limit?: number; before?: string } = {}): { total: number; notes: TaskNote[] } {
+    const task = this.store.getTask(taskId);
+    if (!task) throw new NotFound(`No task with id ${taskId}`);
+    const series = task.seriesId ? this.store.listTasks({ seriesId: task.seriesId }).map((t) => t.id) : [];
+    return this.store.listTaskNotes([...new Set([taskId, ...series])], opts);
+  }
+
+  /** A line in the log when a task changes hands or is parked, so the history says when. */
+  private logStatusChange(before: Task, task: Pick<Task, 'id' | 'status' | 'waitingOn'>, why?: string): void {
+    if (before.status === task.status || task.status === 'done') return;
+    const text =
+      why ??
+      (task.status === 'someday'
+        ? 'Parked for someday.'
+        : task.status === 'waiting'
+          ? `Waiting on ${task.waitingOn ?? 'someone else'}.`
+          : before.status === 'done'
+            ? 'Reopened.'
+            : before.status === 'someday'
+              ? 'Brought back from someday.'
+              : 'Back on the list.');
+    this.store.addTaskNote({ taskId: task.id, text, author: 'system' });
+  }
+
   // ---- tasks
 
   listTasks(filter: { status?: string; projectId?: string; externalRef?: string; seriesId?: string } = {}): Task[] {
     return this.store.listTasks(filter);
+  }
+
+  getTask(id: string): Task {
+    const task = this.store.getTask(id);
+    if (!task) throw new NotFound(`No task with id ${id}`);
+    return task;
   }
 
   createTask(input: TaskInput & { title: string }): Task {
@@ -116,15 +191,20 @@ export class Planner {
     return task.status === 'waiting' ? this.store.setFollowUpState(task.id, { waitingSince: task.createdAt })! : task;
   }
 
-  async updateTask(id: string, patch: TaskInput, opts: { keepBlockId?: string } = {}): Promise<Task> {
+  async updateTask(id: string, patch: TaskInput, opts: { keepBlockId?: string; ifVersion?: number } = {}): Promise<Task> {
     if ('projectId' in patch) this.checkProject(patch.projectId);
     const before = this.store.getTask(id);
+    if (before) checkVersion('task', before, opts.ifVersion);
     if (before && patch.status === 'waiting' && !patch.followUpAt && !before.followUpAt) {
       patch = { ...patch, followUpAt: new Date(Date.now() + 2 * 86400_000).toISOString() };
     }
     let task = this.store.updateTask(id, patch);
     if (!before || !task) throw new NotFound(`No task with id ${id}`);
     task = this.trackWaiting(before, task);
+    if (task.status !== before.status) {
+      this.logStatusChange(before, task);
+      task = this.store.getTask(id)!;
+    }
 
     const now = new Date().toISOString();
     const blocks = this.store.blocksForTask(id, { from: now });
@@ -194,6 +274,7 @@ export class Planner {
       dueAt,
       projectId: task.projectId,
       checklist: task.checklist.map((c) => ({ ...c, done: false })),
+      labels: task.labels,
       links: task.links,
       contact: task.contact,
       source: task.source,
@@ -344,7 +425,10 @@ export class Planner {
   /** Waiting tasks whose follow-up time has come go back on the open list. */
   resurfaceWaiting(now = new Date()): Task[] {
     const due = this.store.listTasks({ status: 'waiting' }).filter((t) => t.followUpAt && Date.parse(t.followUpAt) <= now.getTime());
-    return due.map((t) => this.store.updateTask(t.id, { status: 'todo' })!);
+    return due.map((t) => {
+      this.logStatusChange(t, { ...t, status: 'todo' }, 'Follow-up due: back on the list.');
+      return this.store.updateTask(t.id, { status: 'todo' })!;
+    });
   }
 
   // ---- events
@@ -659,6 +743,7 @@ export class Planner {
       ...(parsed.showFrom ? { showFrom: parsed.showFrom } : {}),
       ...(parsed.checklist?.length ? { checklist: parsed.checklist.map((text) => ({ id: randomUUID(), text, done: false })) } : {}),
       ...(parsed.waitingOn ? { status: 'waiting' as const, waitingOn: parsed.waitingOn, followUpAt: parsed.followUpAt } : {}),
+      ...(parsed.labels?.length ? { labels: parsed.labels } : {}),
     });
     return { parsed, task, ...(project ? { project } : {}) };
   }

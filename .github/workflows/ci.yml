@@ -30,7 +30,8 @@ jobs:
 
   app:
     name: App logic (macOS)
-    runs-on: macos-15
+    # The app uses macOS 26 APIs (Liquid Glass, ControlCenter), so it needs the macOS 26 SDK.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen

@@ -30,6 +30,8 @@ async function seed(planner: ReturnType<typeof makeApp>['planner']) {
   const task = planner.createTask({ title: 'Fix the gutter', projectId: project.id, checklist: [{ id: 'a', text: 'Ladder', done: true }] });
   const event = await planner.createEvent({ title: 'Gutter block', startAt: '2026-12-01T15:00:00Z', endAt: '2026-12-01T16:00:00Z', taskId: task.id });
   planner.store.setFollowUpState(task.id, { waitingSince: '2026-11-20T00:00:00.000Z' });
+  planner.addTaskNote(task.id, { text: 'Ladder borrowed from next door', author: 'user' });
+  planner.addProjectEntry(project.id, { summary: 'Gutters before the first frost', key: 'ck-1', author: 'claude' });
   // What a connected Google account leaves behind.
   planner.store.setValue('google_tokens', { access_token: 'SECRET-AT', refresh_token: 'SECRET-RT', scope: 's' });
   planner.store.setValue('gmail_tokens', { access_token: 'SECRET-GM', refresh_token: 'SECRET-GR', scope: 's' });
@@ -94,13 +96,22 @@ describe('export and import', () => {
     const data = JSON.parse(JSON.stringify(exportData(a.store)));
 
     const b = makeApp().planner;
-    expect(importData(b.store, data)).toEqual({ projects: 1, tasks: 1, events: 1 });
+    expect(importData(b.store, data)).toEqual({ projects: 1, tasks: 1, events: 1, task_notes: 1, project_entries: 1 });
     expect(b.store.getTask(task.id)).toEqual(a.store.getTask(task.id));
     expect(b.store.getEvent(event.id)).toEqual(a.store.getEvent(event.id));
     expect(b.store.getProject(project.id)).toEqual(a.store.getProject(project.id));
     expect(b.getSettings()).toEqual(a.getSettings());
     expect(b.store.getValue('google_tokens')).toBeNull();
     expect(exportData(b.store, new Date(data.exportedAt))).toEqual(data);
+  });
+
+  it('still loads an export from before notes and journals existed', async () => {
+    const a = makeApp().planner;
+    const { task } = await seed(a);
+    const { task_notes: _n, project_entries: _e, ...old } = JSON.parse(JSON.stringify(exportData(a.store)));
+    const b = makeApp().planner;
+    expect(importData(b.store, old)).toMatchObject({ tasks: 1, task_notes: 0, project_entries: 0 });
+    expect(b.store.getTask(task.id)).toMatchObject({ title: 'Fix the gutter', activity: [], activityCount: 0 });
   });
 
   it('refuses to import over existing data unless asked to replace it', async () => {

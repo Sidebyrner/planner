@@ -450,6 +450,23 @@ export function TaskDialog(props: {
           Notes
           <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </label>
+        {task.labels.length > 0 && <p className="hint">Labels: {task.labels.map((l) => `+${l}`).join(' ')}</p>}
+        {task.activity.length > 0 && (
+          <section aria-label="Activity">
+            <h3>Activity</h3>
+            <ul className="activity">
+              {task.activity.map((n) => (
+                <li key={n.id}>
+                  <small>
+                    {fmtWhen(n.at)} · {n.author === 'user' ? 'You' : n.author === 'claude' ? 'Claude' : 'Planner'}
+                  </small>
+                  {n.text}
+                </li>
+              ))}
+            </ul>
+            {task.activityCount > task.activity.length && <p className="hint">{task.activityCount - task.activity.length} earlier, in the iPhone and Mac apps.</p>}
+          </section>
+        )}
         {task.source === 'gmail' && task.externalRef && (
           <div className="row-btns">
             {props.onOpenEmail && (
@@ -478,6 +495,17 @@ export function TaskDialog(props: {
           <button type="button" className="btn btn-danger" disabled={busy} onClick={() => run(props.onDelete)}>
             Delete task
           </button>
+          {task.status !== 'done' && (
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              title={task.status === 'someday' ? 'Put it back on the open list' : 'Keep it, but off the list and the calendar'}
+              onClick={() => run(() => props.onSave({ status: task.status === 'someday' ? 'todo' : 'someday' }))}
+            >
+              {task.status === 'someday' ? 'Bring back' : 'Someday'}
+            </button>
+          )}
           <span className="spacer" />
           {task.status === 'todo' && !waiting && due && (
             <button
@@ -634,8 +662,8 @@ export function EventDialog(props: {
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-type ProjectDraft = Omit<Project, 'id' | 'sortOrder' | 'archived'> & { id?: string; archived: boolean };
-const blankProject = (): ProjectDraft => ({ name: '', tag: '', color: 'teal', emoji: '', archived: false, windows: [], windowStrict: false, hostMatch: null, links: [] });
+type ProjectDraft = Omit<Project, 'id' | 'sortOrder' | 'archived' | 'journal' | 'version'> & { id?: string; archived: boolean };
+const blankProject = (): ProjectDraft => ({ name: '', tag: '', color: 'teal', emoji: '', archived: false, windows: [], windowStrict: false, hostMatch: null, links: [], brief: '' });
 
 export function ProjectsDialog(props: {
   projects: Project[];
@@ -767,6 +795,16 @@ function ProjectForm(props: {
             ))}
           </fieldset>
         </div>
+
+        <label>
+          Brief
+          <textarea
+            rows={4}
+            value={d.brief}
+            onChange={(e) => setD({ ...d, brief: e.target.value })}
+            placeholder="What this project is for, how you'll know it's working, standing rules"
+          />
+        </label>
 
         <h3>When to schedule it</h3>
         <p className="hint">Leave empty to use your working hours.</p>

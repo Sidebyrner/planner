@@ -444,6 +444,10 @@ export function proposeSchedule(input: {
         blockedBy = `Waits for “${blocker.title}”, which is with ${blocker.waitingOn ?? 'someone else'}.`;
         break;
       }
+      if (blocker.status === 'someday') {
+        blockedBy = `Waits for “${blocker.title}”, which is parked for someday.`;
+        break;
+      }
       const blockerWork = workOf.get(blocker.id);
       if (blockerWork && blockerWork.remaining > 0) {
         blockedBy = `Waits for “${blocker.title}”, which has no time booked yet.`;

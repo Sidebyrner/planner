@@ -74,7 +74,10 @@ describe('tokens', () => {
     const readTools = await mcpTools(made.token);
     expect(readTools).toContain('get_agenda');
     expect(readTools).toContain('get_insights');
+    expect(readTools).toEqual(expect.arrayContaining(['get_task', 'list_project_entries']));
     expect(readTools).not.toContain('create_task');
+    expect(readTools).not.toContain('add_task_note');
+    expect(readTools).not.toContain('add_project_entry');
     expect(readTools).not.toContain('reply_to_email');
     const fullTools = await mcpTools('env-token');
     expect(fullTools).toContain('create_task');

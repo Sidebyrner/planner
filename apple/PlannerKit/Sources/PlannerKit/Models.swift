@@ -8,6 +8,8 @@ public enum TaskStatus: String, Codable, Sendable, CaseIterable {
     /// On someone else; never scheduled, comes back to todo at followUpAt.
     case waiting
     case done
+    /// Parked: an idea or work set aside. Never scheduled, never overdue, not counted as open.
+    case someday
 
     /// A status this build doesn't know reads as todo rather than failing the whole state.
     public init(from decoder: Decoder) throws {
@@ -126,6 +128,65 @@ public struct Recurrence: Codable, Hashable, Sendable {
     }
 }
 
+/// One dated entry in a task's activity log. Entries are added, never edited.
+public struct TaskNote: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var taskId: String
+    public var at: Date
+    /// "user", "claude" or "system" (Planner itself).
+    public var author: String
+    public var text: String
+
+    public init(id: String, taskId: String, at: Date, author: String, text: String) {
+        self.id = id
+        self.taskId = taskId
+        self.at = at
+        self.author = author
+        self.text = text
+    }
+
+    /// Who wrote it, as shown next to the entry.
+    public var authorName: String {
+        switch author {
+        case "user": "You"
+        case "claude": "Claude"
+        default: "Planner"
+        }
+    }
+}
+
+/// A page of a task's activity log, newest first.
+public struct TaskNotePage: Codable, Hashable, Sendable {
+    public var total: Int
+    public var notes: [TaskNote]
+}
+
+/// One dated entry in a project's journal, e.g. a weekly check-in summary.
+public struct ProjectEntry: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var at: Date
+    public var label: String
+    public var summary: String
+    public var author: String
+
+    private enum CodingKeys: String, CodingKey { case id, at, label, summary, author }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        at = try c.decode(Date.self, forKey: .at)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        summary = try c.decode(String.self, forKey: .summary)
+        author = try c.decodeIfPresent(String.self, forKey: .author) ?? "system"
+    }
+}
+
+/// A page of a project's journal, newest first.
+public struct ProjectEntryPage: Codable, Hashable, Sendable {
+    public var total: Int
+    public var entries: [ProjectEntry]
+}
+
 /// A task. Named `PlannerTask` because `Task` is Swift's concurrency type.
 public struct PlannerTask: Codable, Identifiable, Hashable, Sendable {
     public var id: String
@@ -169,8 +230,16 @@ public struct PlannerTask: Codable, Identifiable, Hashable, Sendable {
     public var repliedAt: Date? = nil
     /// The start of that email.
     public var replySnippet: String? = nil
+    /// Areas inside a project ("gbp", "social"), lower case.
+    public var labels: [String] = []
+    /// The newest few entries of the activity log, newest first.
+    public var activity: [TaskNote] = []
+    /// How many entries the log has in all.
+    public var activityCount: Int = 0
 
     public var isDone: Bool { status == .done }
+    /// Parked for someday: kept, but off the lists and the calendar.
+    public var isSomeday: Bool { status == .someday }
     public var repeats: Bool { recurrence != nil }
     /// Not shown yet: a repeating task still waiting for its lead time.
     public func isUpcoming(now: Date = Date()) -> Bool { showFrom.map { $0 > now } ?? false }
@@ -188,6 +257,7 @@ extension PlannerTask {
         case links, contact, source, externalRef, recurrence, seriesId, showFrom
         case waitingSince, repliedAt, replySnippet
         case pinnedAt, afterTaskId, minChunkMin, noSplit, actualMin
+        case labels, activity, activityCount
     }
 
     /// Fields added later are optional, so a cache or server from before them still decodes.
@@ -222,6 +292,9 @@ extension PlannerTask {
         minChunkMin = try c.decodeIfPresent(Int.self, forKey: .minChunkMin)
         noSplit = try c.decodeIfPresent(Bool.self, forKey: .noSplit) ?? false
         actualMin = try c.decodeIfPresent(Int.self, forKey: .actualMin) ?? 0
+        labels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
+        activity = (try? c.decodeIfPresent([TaskNote].self, forKey: .activity)) ?? []
+        activityCount = try c.decodeIfPresent(Int.self, forKey: .activityCount) ?? activity.count
     }
 }
 
@@ -263,13 +336,17 @@ public struct Project: Codable, Identifiable, Hashable, Sendable {
     /// Calendar events whose title contains this become time for this project.
     public var hostMatch: String?
     public var links: [TaskLink] = []
+    /// Objectives, how success is measured, standing rules.
+    public var brief: String = ""
+    /// The newest few journal entries, newest first.
+    public var journal: [ProjectEntry] = []
 
     public var label: String { emoji.isEmpty ? name : "\(emoji) \(name)" }
 }
 
 extension Project {
     private enum CodingKeys: String, CodingKey {
-        case id, name, tag, color, emoji, archived, sortOrder, windows, windowStrict, hostMatch, links
+        case id, name, tag, color, emoji, archived, sortOrder, windows, windowStrict, hostMatch, links, brief, journal
     }
 
     public init(from decoder: Decoder) throws {
@@ -285,6 +362,8 @@ extension Project {
         windowStrict = try c.decodeIfPresent(Bool.self, forKey: .windowStrict) ?? false
         hostMatch = try c.decodeIfPresent(String.self, forKey: .hostMatch)
         links = try c.decodeIfPresent([TaskLink].self, forKey: .links) ?? []
+        brief = try c.decodeIfPresent(String.self, forKey: .brief) ?? ""
+        journal = (try? c.decodeIfPresent([ProjectEntry].self, forKey: .journal)) ?? []
     }
 }
 
@@ -712,13 +791,17 @@ public struct TaskPatch: Codable, Hashable, Sendable {
     public var afterTaskId: String??
     public var minChunkMin: Int??
     public var noSplit: Bool?
+    /// Replaces the whole list.
+    public var labels: [String]?
 
     public init(
         title: String? = nil, notes: String? = nil, status: TaskStatus? = nil, priority: Int? = nil, estimateMin: Int? = nil,
         dueAt: Date?? = nil, projectId: String?? = nil, checklist: [ChecklistItem]? = nil, waitingOn: String?? = nil, followUpAt: Date?? = nil,
         links: [TaskLink]? = nil, contact: Contact?? = nil, recurrence: Recurrence?? = nil,
-        pinnedAt: Date?? = nil, afterTaskId: String?? = nil, minChunkMin: Int?? = nil, noSplit: Bool? = nil
+        pinnedAt: Date?? = nil, afterTaskId: String?? = nil, minChunkMin: Int?? = nil, noSplit: Bool? = nil,
+        labels: [String]? = nil
     ) {
+        self.labels = labels
         self.pinnedAt = pinnedAt
         self.afterTaskId = afterTaskId
         self.minChunkMin = minChunkMin
@@ -740,7 +823,7 @@ public struct TaskPatch: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case title, notes, status, priority, estimateMin, dueAt, projectId, checklist, waitingOn, followUpAt, links, contact, recurrence
-        case pinnedAt, afterTaskId, minChunkMin, noSplit
+        case pinnedAt, afterTaskId, minChunkMin, noSplit, labels
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -762,6 +845,7 @@ public struct TaskPatch: Codable, Hashable, Sendable {
         try Self.encode(afterTaskId, .afterTaskId, &c)
         try Self.encode(minChunkMin, .minChunkMin, &c)
         try c.encodeIfPresent(noSplit, forKey: .noSplit)
+        try c.encodeIfPresent(labels, forKey: .labels)
     }
 
     /// Read back from the outbox on disk. A key present as null clears that field.
@@ -788,6 +872,7 @@ public struct TaskPatch: Codable, Hashable, Sendable {
         afterTaskId = try clearable(.afterTaskId)
         minChunkMin = try clearable(.minChunkMin)
         noSplit = try c.decodeIfPresent(Bool.self, forKey: .noSplit)
+        labels = try c.decodeIfPresent([String].self, forKey: .labels)
     }
 
     private static func encode<T: Encodable>(_ value: T??, _ key: CodingKeys, _ c: inout KeyedEncodingContainer<CodingKeys>) throws {
@@ -809,11 +894,13 @@ public struct ProjectPatch: Encodable, Hashable, Sendable {
     public var windows: [TimeWindow]?
     public var windowStrict: Bool?
     public var hostMatch: String??
+    public var brief: String?
 
     public init(
         name: String? = nil, tag: String? = nil, color: ProjectColor? = nil, emoji: String? = nil, archived: Bool? = nil,
-        windows: [TimeWindow]? = nil, windowStrict: Bool? = nil, hostMatch: String?? = nil
+        windows: [TimeWindow]? = nil, windowStrict: Bool? = nil, hostMatch: String?? = nil, brief: String? = nil
     ) {
+        self.brief = brief
         self.name = name
         self.tag = tag
         self.color = color
@@ -824,7 +911,7 @@ public struct ProjectPatch: Encodable, Hashable, Sendable {
         self.hostMatch = hostMatch
     }
 
-    private enum CodingKeys: String, CodingKey { case name, tag, color, emoji, archived, windows, windowStrict, hostMatch }
+    private enum CodingKeys: String, CodingKey { case name, tag, color, emoji, archived, windows, windowStrict, hostMatch, brief }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -835,6 +922,7 @@ public struct ProjectPatch: Encodable, Hashable, Sendable {
         try c.encodeIfPresent(archived, forKey: .archived)
         try c.encodeIfPresent(windows, forKey: .windows)
         try c.encodeIfPresent(windowStrict, forKey: .windowStrict)
+        try c.encodeIfPresent(brief, forKey: .brief)
         switch hostMatch {
         case .none: break
         case .some(.none): try c.encodeNil(forKey: .hostMatch)

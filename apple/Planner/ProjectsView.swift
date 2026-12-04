@@ -72,6 +72,7 @@ struct ProjectEditor: View {
     @State private var windows: [TimeWindow]
     @State private var strict: Bool
     @State private var hostMatch: String
+    @State private var brief: String
     @State private var saving = false
 
     init(project: Project?) {
@@ -83,6 +84,7 @@ struct ProjectEditor: View {
         _windows = State(initialValue: project?.windows ?? [])
         _strict = State(initialValue: project?.windowStrict ?? false)
         _hostMatch = State(initialValue: project?.hostMatch ?? "")
+        _brief = State(initialValue: project?.brief ?? "")
     }
 
     var body: some View {
@@ -109,6 +111,16 @@ struct ProjectEditor: View {
                             .accessibilityAddTraits(color == c ? .isSelected : [])
                         }
                     }
+                }
+
+                Section {
+                    TextEditor(text: $brief)
+                        .frame(minHeight: 110)
+                        .accessibilityLabel("Brief")
+                } header: {
+                    Text("Brief")
+                } footer: {
+                    Text("What this project is for, how you'll know it's working, and any standing rules. Claude reads it before working on the project.")
                 }
 
                 Section {
@@ -166,7 +178,8 @@ struct ProjectEditor: View {
             emoji: emoji.trimmingCharacters(in: .whitespaces),
             windows: windows,
             windowStrict: strict,
-            hostMatch: .some(trimmedHost.isEmpty ? nil : trimmedHost)
+            hostMatch: .some(trimmedHost.isEmpty ? nil : trimmedHost),
+            brief: brief.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         Task {
             if await model.saveProject(id: project?.id, patch) { dismiss() }
