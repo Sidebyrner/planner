@@ -120,6 +120,8 @@ export interface Task {
   actualMin: number;
   /** Free-form areas inside a project ("gbp", "social"), lower case. "watch" marks something to keep an eye on. */
   labels: string[];
+  /** Goes up by one on every change to the task itself (not its log). Pass it back as ifVersion to pin a write. */
+  version: number;
   /** The newest few entries of the activity log, newest first. Set by the server. */
   activity: TaskNote[];
   /** How many entries the log has in all. */
@@ -166,6 +168,8 @@ export interface Project {
   links: Link[];
   /** Objectives, how success is measured, standing rules. */
   brief: string;
+  /** Goes up by one on every change to the project. Pass it back as ifVersion to pin a write. */
+  version: number;
   /** The newest few journal entries, newest first. Set by the server. */
   journal: ProjectEntry[];
 }
@@ -299,6 +303,8 @@ export interface Captured {
   newProject: string | null;
   /** "@Sam …" makes a waiting-on task. */
   waitingOn: string | null;
+  /** "+gbp +print": labels for the task. Only present when some were typed. */
+  labels?: string[];
   followUpAt: string | null;
   /** "every Monday", "daily", "every month on the 15th". Only present when the line repeats. */
   recurrence?: Recurrence;

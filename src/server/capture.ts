@@ -6,6 +6,8 @@ import { slugTag } from './store.js';
 
 const DURATION = /(?:\bfor\s+)?(?<![\w:.])(\d+(?:\.\d+)?)\s*(minutes?|mins?|m|hours?|hrs?|h)\b/i;
 const TAG = /(?:^|\s)#([\p{L}\p{N}][\p{L}\p{N}_'’-]*)/u;
+/** "+gbp": a label. Needs a letter first, so "+15" and phone numbers are left alone. */
+const LABEL = /(?:^|\s)\+([\p{L}][\p{L}\p{N}_-]*)(?=\s|$)/u;
 const MENTION = /(?:^|\s)@([\p{L}][\p{L}\p{N}_'’.-]*)/u;
 /** "waiting on Matt", "waiting for Ryan" at the start of a line: the same as @Matt. */
 const WAITING_ON = /^\s*waiting\s+(?:on|for)\s+([\p{L}][\p{L}\p{N}_'’.-]*)\s*/iu;
@@ -157,6 +159,13 @@ export function parseCapture(input: string, opts: { now?: Date; timezone: string
   }
   const project = projectTag ? matchProject(projectTag, opts.projects ?? []) : null;
 
+  const labels: string[] = [];
+  for (let m = text.match(LABEL); m; m = text.match(LABEL)) {
+    const label = slugTag(m[1]);
+    if (label && !labels.includes(label)) labels.push(label);
+    text = cut(text, m);
+  }
+
   let waitingOn: string | null = null;
   const lead = forced !== 'event' ? text.match(WAITING_ON) : null;
   if (lead) {
@@ -192,6 +201,7 @@ export function parseCapture(input: string, opts: { now?: Date; timezone: string
     projectId: project?.id ?? implied?.id ?? null,
     newProject: projectTag && !project ? slugTag(projectTag) || null : null,
     waitingOn,
+    ...(labels.length ? { labels } : {}),
     ...(suggestion ? { didYouMean: suggestion } : {}),
   };
 

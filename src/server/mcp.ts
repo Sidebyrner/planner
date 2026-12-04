@@ -13,6 +13,12 @@ import { remainingMinutes, workRanges } from './scheduler.js';
 import { cleanLabels } from './store.js';
 
 const when = z.string().describe('ISO 8601 timestamp with offset, e.g. 2026-11-24T14:00:00-05:00');
+const ifVersion = z
+  .number()
+  .int()
+  .min(1)
+  .optional()
+  .describe('Write only if it is still at this version (the version you read). If it has changed, nothing is written and the error names the current version.');
 const priority = z.number().int().min(1).max(3).describe('1 = low, 2 = normal, 3 = high');
 const projectRef = z.string().describe('Project name, #tag or id, e.g. "#career" or "Career"');
 const timeWindow = z.object({
@@ -84,7 +90,10 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
         'A task\'s notes field is its description; to record what happened or what you found, add a dated entry with ' +
         'add_task_note instead of rewriting notes (get_task reads the log). Ideas and parked work are status "someday": ' +
         'never scheduled, never overdue, not counted as open. A project\'s brief holds its objectives and standing ' +
-        'rules (get_project), and its journal takes one dated entry per check-in or review (add_project_entry).',
+        'rules (get_project), and its journal takes one dated entry per check-in or review (add_project_entry). ' +
+        'For a check-in, read with list_tasks compact: true plus project, overdue or dueBefore / dueAfter, and keep ' +
+        'big backlogs out with excludeProjects. Tasks and projects carry a version: pass it back as ifVersion on ' +
+        'update_task, set_checklist or update_project to refuse the write if someone changed it in between.',
     },
   );
 
@@ -186,7 +195,11 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
       title: 'List tasks',
       description:
         'List tasks. Defaults to open tasks; pass status "waiting", "someday" (parked), "done" or "all" for others, and ' +
-        'project to filter. labels keeps tasks carrying any of them. ' +
+        'project to filter. labels keeps tasks carrying any of them; dueAfter / dueBefore keep tasks due in that window, ' +
+        'and overdue: true keeps the ones already past due. excludeProjects leaves whole projects out (e.g. the ' +
+        'starred-email backlog). compact: true returns a short row per task (id, title, status, dueAt, project, ' +
+        'waitingOn, labels, checklistProgress, overdue, lastNoteAt, version) inside { total, offset, tasks }, 100 at a ' +
+        'time: use it for check-ins and get_task for the one you need in full. ' +
         'externalRef finds the task made from a given email thread or doc; source "gmail" lists tasks made from email ' +
         '(externalRef is then the Gmail thread id for read_email_thread). Repeating tasks still in their lead time are ' +
         'left out unless includeUpcoming. limit/offset page through long lists (the starred-email backlog).',
@@ -194,6 +207,11 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
         status: z.enum(['todo', 'waiting', 'done', 'someday', 'all']).optional(),
         project: projectRef.optional(),
         labels: LabelsSchema.optional().describe('Only tasks with at least one of these labels.'),
+        dueBefore: when.optional().describe('Only tasks due before this.'),
+        dueAfter: when.optional().describe('Only tasks due at or after this.'),
+        overdue: z.boolean().optional().describe('true: only tasks past their due time. false: only tasks that are not.'),
+        excludeProjects: z.array(projectRef).max(50).optional().describe('Projects to leave out: names, #tags or ids.'),
+        compact: z.boolean().optional().describe('Short rows instead of full tasks.'),
         externalRef: z.string().optional(),
         source: z.enum(['gmail', 'claude', 'manual']).optional(),
         includeUpcoming: z.boolean().optional(),
@@ -202,8 +220,19 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
       },
       annotations: { readOnlyHint: true },
     },
-    tool(({ status, project, labels, externalRef, source, includeUpcoming, limit, offset }) => {
+    tool(({ status, project, labels, dueBefore, dueAfter, overdue, excludeProjects, compact, externalRef, source, includeUpcoming, limit, offset }) => {
       const wanted = cleanLabels(labels);
+      const now = Date.now();
+      const edge = (value: string | undefined, name: string) => {
+        if (value === undefined) return null;
+        const ms = Date.parse(value);
+        if (Number.isNaN(ms)) throw new UserError(`${name} must be an ISO 8601 timestamp, e.g. 2026-12-07T00:00:00-05:00`);
+        return ms;
+      };
+      const before = edge(dueBefore, 'dueBefore');
+      const after = edge(dueAfter, 'dueAfter');
+      const skip = new Set((excludeProjects ?? []).map((ref) => planner.resolveProject(ref).id));
+      const isOverdue = (t: Task) => !!t.dueAt && Date.parse(t.dueAt) < now;
       const all = planner
         .listTasks({
           ...(status === 'all' ? {} : { status: status ?? 'todo' }),
@@ -212,7 +241,32 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
         })
         .filter((t) => !source || t.source === source)
         .filter((t) => !wanted.length || t.labels.some((l) => wanted.includes(l)))
-        .filter(includeUpcoming || externalRef ? () => true : shown(Date.now()));
+        .filter((t) => !t.projectId || !skip.has(t.projectId))
+        .filter((t) => before === null || (!!t.dueAt && Date.parse(t.dueAt) < before))
+        .filter((t) => after === null || (!!t.dueAt && Date.parse(t.dueAt) >= after))
+        .filter((t) => overdue === undefined || isOverdue(t) === overdue)
+        .filter(includeUpcoming || externalRef ? () => true : shown(now));
+      if (compact) {
+        const projects = projectsById();
+        const from = offset ?? 0;
+        return {
+          total: all.length,
+          offset: from,
+          tasks: all.slice(from, from + (limit ?? 100)).map((t) => ({
+            id: t.id,
+            title: t.title,
+            status: t.status,
+            dueAt: t.dueAt,
+            project: t.projectId ? projects.get(t.projectId)?.name ?? null : null,
+            waitingOn: t.waitingOn,
+            labels: t.labels,
+            checklistProgress: t.checklist.length ? `${t.checklist.filter((c) => c.done).length}/${t.checklist.length}` : null,
+            overdue: isOverdue(t),
+            lastNoteAt: t.activity[0]?.at ?? null,
+            version: t.version,
+          })),
+        };
+      }
       if (limit === undefined && offset === undefined) return all;
       const from = offset ?? 0;
       return { total: all.length, offset: from, tasks: all.slice(from, from + (limit ?? 50)) };
@@ -272,10 +326,11 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
         waitingOn: z.string().nullable().optional(),
         followUpAt: when.nullable().optional(),
         ...taskExtras,
+        ifVersion,
       },
     },
-    tool(({ id, project, ...patch }) =>
-      planner.updateTask(id, { ...patch, ...(project !== undefined ? { projectId: projectId(project) } : {}) }),
+    tool(({ id, project, ifVersion, ...patch }) =>
+      planner.updateTask(id, { ...patch, ...(project !== undefined ? { projectId: projectId(project) } : {}) }, { ifVersion }),
     ),
   );
 
@@ -284,14 +339,14 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
     {
       title: 'Set checklist',
       description: 'Replace a task\'s checklist with these steps, in order. Steps already on the list keep their done state.',
-      inputSchema: { id: z.string(), items: z.array(z.string().min(1)).max(100) },
+      inputSchema: { id: z.string(), items: z.array(z.string().min(1)).max(100), ifVersion },
     },
-    tool(async ({ id, items }) => {
+    tool(async ({ id, items, ifVersion }) => {
       const task = planner.listTasks().find((t) => t.id === id);
       if (!task) throw new UserError(`No task with id ${id}`);
       const existing = new Map(task.checklist.map((c) => [c.text.toLowerCase(), c]));
       const checklist = items.map((text) => existing.get(text.toLowerCase()) ?? { id: randomUUID(), text, done: false });
-      return planner.updateTask(id, { checklist });
+      return planner.updateTask(id, { checklist }, { ifVersion });
     }),
   );
 
@@ -410,9 +465,9 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
     {
       title: 'Update project',
       description: 'Rename a project, change its tag, colour, emoji, time windows or brief, or archive it.',
-      inputSchema: { project: projectRef, name: z.string().min(1).optional(), archived: z.boolean().optional(), ...projectInput },
+      inputSchema: { project: projectRef, name: z.string().min(1).optional(), archived: z.boolean().optional(), ...projectInput, ifVersion },
     },
-    tool(({ project, ...patch }) => planner.updateProject(planner.resolveProject(project).id, patch)),
+    tool(({ project, ifVersion, ...patch }) => planner.updateProject(planner.resolveProject(project).id, patch, { ifVersion })),
   );
 
   server.registerTool(
@@ -799,7 +854,7 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
       description:
         'Create a task or event from one plain-language line, parsed the same way as the app\'s capture bar ' +
         '("Draft proposal by Friday 2h !high #work", "Call supplier Friday 2pm 30 min", "@Sam send the invoice Friday"). ' +
-        '#tag sets the project (an unknown tag creates one); @Name or "waiting on Name" makes a waiting-on task, ' +
+        '#tag sets the project (an unknown tag creates one); +word adds a label ("Update hours +gbp"); @Name or "waiting on Name" makes a waiting-on task, ' +
         '"re: <subject>" picks the project when a word of the subject fits one, and "check Wed" sets the follow-up ' +
         '("waiting on Matt re: Salude content, check Wed"). "every Monday", "daily", "monthly on the 1st" make it repeat; ' +
         '"start Tuesday" hides it until then. Several lines add several tasks, and lines starting "- " are steps of the task above. ' +

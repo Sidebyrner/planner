@@ -35,6 +35,19 @@ const RELEASES_TIME = new Set<Task['status']>(['done', 'waiting', 'someday']);
 
 export { NotFound } from './errors.js';
 export class ReadOnly extends Conflict {}
+
+/**
+ * A write pinned with ifVersion: refused, with nothing written, when the task or project has
+ * changed since the caller read it. No ifVersion means "write regardless", as before.
+ */
+function checkVersion(kind: 'task' | 'project', current: { version: number }, ifVersion: number | undefined): void {
+  if (ifVersion === undefined || ifVersion === current.version) return;
+  throw new Conflict(
+    `This ${kind} has changed since you read it: it is at version ${current.version}, and you sent ifVersion ${ifVersion}. ` +
+      'Nothing was written. Read it again and retry with the current version.',
+    { code: 'stale_version', details: { currentVersion: current.version } },
+  );
+}
 /** Asked to plan time before anyone has told Planner which timezone the user is in. */
 export class TimezoneUnset extends Conflict {}
 
@@ -72,7 +85,9 @@ export class Planner {
     return this.store.createProject(input);
   }
 
-  updateProject(id: string, patch: ProjectInput): Project {
+  updateProject(id: string, patch: ProjectInput, opts: { ifVersion?: number } = {}): Project {
+    const before = this.store.getProject(id);
+    if (before) checkVersion('project', before, opts.ifVersion);
     const project = this.store.updateProject(id, patch);
     if (!project) throw new NotFound(`No project with id ${id}`);
     return project;
@@ -176,9 +191,10 @@ export class Planner {
     return task.status === 'waiting' ? this.store.setFollowUpState(task.id, { waitingSince: task.createdAt })! : task;
   }
 
-  async updateTask(id: string, patch: TaskInput, opts: { keepBlockId?: string } = {}): Promise<Task> {
+  async updateTask(id: string, patch: TaskInput, opts: { keepBlockId?: string; ifVersion?: number } = {}): Promise<Task> {
     if ('projectId' in patch) this.checkProject(patch.projectId);
     const before = this.store.getTask(id);
+    if (before) checkVersion('task', before, opts.ifVersion);
     if (before && patch.status === 'waiting' && !patch.followUpAt && !before.followUpAt) {
       patch = { ...patch, followUpAt: new Date(Date.now() + 2 * 86400_000).toISOString() };
     }
@@ -727,6 +743,7 @@ export class Planner {
       ...(parsed.showFrom ? { showFrom: parsed.showFrom } : {}),
       ...(parsed.checklist?.length ? { checklist: parsed.checklist.map((text) => ({ id: randomUUID(), text, done: false })) } : {}),
       ...(parsed.waitingOn ? { status: 'waiting' as const, waitingOn: parsed.waitingOn, followUpAt: parsed.followUpAt } : {}),
+      ...(parsed.labels?.length ? { labels: parsed.labels } : {}),
     });
     return { parsed, task, ...(project ? { project } : {}) };
   }

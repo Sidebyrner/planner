@@ -662,7 +662,7 @@ export function EventDialog(props: {
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-type ProjectDraft = Omit<Project, 'id' | 'sortOrder' | 'archived' | 'journal'> & { id?: string; archived: boolean };
+type ProjectDraft = Omit<Project, 'id' | 'sortOrder' | 'archived' | 'journal' | 'version'> & { id?: string; archived: boolean };
 const blankProject = (): ProjectDraft => ({ name: '', tag: '', color: 'teal', emoji: '', archived: false, windows: [], windowStrict: false, hostMatch: null, links: [], brief: '' });
 
 export function ProjectsDialog(props: {

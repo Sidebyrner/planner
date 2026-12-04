@@ -138,6 +138,13 @@ const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       CREATE UNIQUE INDEX project_entries_key ON project_entries(project_id, key) WHERE key IS NOT NULL;
     `);
   },
+  // 5. A change counter on tasks and projects, so a writer can say "only if nobody changed it since I read it".
+  (db) => {
+    db.exec(`
+      ALTER TABLE tasks ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE projects ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+    `);
+  },
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -203,6 +210,7 @@ const toTask = (r: Row): Task => ({
   noSplit: !!r.no_split,
   actualMin: r.actual_min ?? 0,
   labels: parseJson<string[]>(r.labels, []),
+  version: r.version ?? 1,
   // Filled in by Store.withActivity.
   activity: [],
   activityCount: 0,
@@ -262,6 +270,7 @@ const toProject = (r: Row): Project => ({
   hostMatch: r.host_match ?? null,
   links: parseJson<Link[]>(r.links, []),
   brief: r.brief ?? '',
+  version: r.version ?? 1,
   // Filled in by Store.withJournal.
   journal: [],
 });
@@ -303,7 +312,7 @@ export type EventInput = Partial<
     'title' | 'notes' | 'startAt' | 'endAt' | 'allDay' | 'taskId' | 'googleId' | 'externalId' | 'source' | 'projectId' | 'taskIds' | 'ignored' | 'outcome'
   >
 >;
-export type ProjectInput = Partial<Omit<Project, 'id' | 'journal'>>;
+export type ProjectInput = Partial<Omit<Project, 'id' | 'journal' | 'version'>>;
 
 export class Store {
   readonly db: DatabaseSync;
@@ -458,7 +467,7 @@ export class Store {
     this.db
       .prepare(
         `UPDATE projects SET name = ?, tag = ?, color = ?, emoji = ?, archived = ?, sort_order = ?, windows = ?,
-         window_strict = ?, host_match = ?, links = ?, brief = ? WHERE id = ?`,
+         window_strict = ?, host_match = ?, links = ?, brief = ?, version = version + 1 WHERE id = ?`,
       )
       .run(
         next.name.trim(),
@@ -633,7 +642,7 @@ export class Store {
         `UPDATE tasks SET title = ?, notes = ?, status = ?, priority = ?, estimate_min = ?,
          due_at = ?, completed_at = ?, project_id = ?, checklist = ?, waiting_on = ?, follow_up_at = ?, links = ?,
          contact = ?, source = ?, external_ref = ?, recurrence = ?, series_id = ?, show_from = ?,
-         pinned_at = ?, after_task_id = ?, min_chunk_min = ?, no_split = ?, labels = ? WHERE id = ?`,
+         pinned_at = ?, after_task_id = ?, min_chunk_min = ?, no_split = ?, labels = ?, version = version + 1 WHERE id = ?`,
       )
       .run(
         next.title,
