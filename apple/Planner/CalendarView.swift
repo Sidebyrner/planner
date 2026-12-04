@@ -155,6 +155,7 @@ struct CalendarView: View {
                 .help("Propose time blocks for open tasks")
                 #if os(iOS)
                 Button { router.open(.newEvent()) } label: { Label("New Event", systemImage: "calendar.badge.plus") }
+                Button { router.open(.blockTime()) } label: { Label("Block Time", systemImage: "clock.badge") }
                 #endif
             }
         }

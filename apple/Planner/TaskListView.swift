@@ -43,17 +43,9 @@ struct TaskListView: View {
         }
     }
 
-    /// The words to search for: what's typed, minus #project and @person tags.
-    private var searchWords: [String] {
-        text.lowercased().split(separator: " ").map(String.init).filter { !$0.hasPrefix("#") && !$0.hasPrefix("@") }
-    }
+    private var searchWords: [String] { AppModel.searchWords(text) }
 
-    private func found(_ task: PlannerTask) -> Bool {
-        let words = searchWords
-        guard !words.isEmpty else { return true }
-        let haystack = (task.title + " " + task.notes + " " + (task.waitingOn ?? "") + " " + task.checklist.map(\.text).joined(separator: " ")).lowercased()
-        return words.allSatisfy { haystack.contains($0) }
-    }
+    private func found(_ task: PlannerTask) -> Bool { AppModel.task(task, matches: searchWords) }
 
     var body: some View {
         let base = (model.openTasks + model.waitingTasks).filter { inProject($0) && found($0) }
