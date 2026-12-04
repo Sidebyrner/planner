@@ -5,6 +5,8 @@ import SwiftUI
 /// its page.
 struct ProjectsHomeView: View {
     @Environment(AppModel.self) private var model
+    /// Set where the caller shows the project page itself instead of pushing it (the Mac sidebar).
+    var onOpen: ((String) -> Void)?
     @State private var adding = false
     @State private var query = ""
     @AppStorage("projects.sort") private var sort = ProjectSort.attention
@@ -31,17 +33,11 @@ struct ProjectsHomeView: View {
             } else {
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(items, id: \.project.id) { item in
-                        NavigationLink(value: item.project.id) {
-                            ProjectTile(project: item.project, summary: item.summary)
-                        }
-                        .buttonStyle(.pressable)
+                        link(item.project.id) { ProjectTile(project: item.project, summary: item.summary) }
                     }
                     let unfiled = model.summary(for: nil)
                     if query.isEmpty && unfiled.open + unfiled.waiting.count > 0 {
-                        NavigationLink(value: ProjectsHomeView.unfiledID) {
-                            ProjectTile(project: nil, summary: unfiled)
-                        }
-                        .buttonStyle(.pressable)
+                        link(ProjectsHomeView.unfiledID) { ProjectTile(project: nil, summary: unfiled) }
                     }
                     Button { adding = true } label: { newTile }
                         .buttonStyle(.pressable)
@@ -75,6 +71,15 @@ struct ProjectsHomeView: View {
     }
 
     static let unfiledID = "__unfiled"
+
+    /// A tile that opens its project: a push on iPhone and iPad, `onOpen` where the caller shows the page itself.
+    @ViewBuilder private func link<Label: View>(_ id: String, @ViewBuilder label: () -> Label) -> some View {
+        if let onOpen {
+            Button { onOpen(id) } label: { label() }.buttonStyle(.pressable)
+        } else {
+            NavigationLink(value: id) { label() }.buttonStyle(.pressable)
+        }
+    }
 
     private var newTile: some View {
         VStack(spacing: 8) {
@@ -504,3 +509,39 @@ struct ProjectDetailView: View {
         }
     }
 }
+
+#if os(macOS)
+/// Projects in the Mac sidebar. A page pushed on a stack inside the split view's sidebar column
+/// comes up empty on macOS, so the project page takes the grid's place here, under its own Back row.
+struct MacProjectsColumn: View {
+    @Environment(AppModel.self) private var model
+    @State private var openID: String?
+
+    var body: some View {
+        if let id = openID {
+            let projectId = id == ProjectsHomeView.unfiledID ? nil : id
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Button { openID = nil } label: { Label("Projects", systemImage: "chevron.left") }
+                        .buttonStyle(.borderless)
+                        .keyboardShortcut("[", modifiers: .command)
+                        .help("Back to all projects")
+                    Spacer()
+                    Text(model.project(id: projectId)?.label ?? "No project")
+                        .font(.headline)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                ProjectDetailView(projectId: projectId)
+            }
+            // A project deleted while its page is open goes back to the grid.
+            .onChange(of: projectId != nil && model.project(id: projectId) == nil) { _, gone in
+                if gone { openID = nil }
+            }
+        } else {
+            ProjectsHomeView(onOpen: { openID = $0 })
+        }
+    }
+}
+#endif
