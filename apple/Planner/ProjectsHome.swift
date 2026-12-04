@@ -295,6 +295,9 @@ struct ProjectDetailView: View {
     @Environment(Router.self) private var router
     /// `nil` shows tasks with no project.
     let projectId: String?
+    /// The iPhone's add dock: it adds to this project while the page is showing, so the page
+    /// needs no add field of its own there.
+    @Environment(AddDock.self) private var dock: AddDock?
     @State private var openTask: PlannerTask?
     @State private var editing = false
     @State private var newTitle = ""
@@ -312,7 +315,7 @@ struct ProjectDetailView: View {
         List {
             Section {
                 header(s)
-                quickAdd
+                if dock == nil { quickAdd }
             }
 
             if let project, !project.brief.isEmpty {
@@ -389,6 +392,8 @@ struct ProjectDetailView: View {
             if let project { JournalSection(project: project) }
         }
         .navigationTitle(project?.label ?? "No project")
+        .onAppear { dock?.project = project }
+        .onDisappear { if dock?.project?.id == projectId { dock?.project = nil } }
         .refreshable { await model.sync() }
         .sheet(item: $openTask) { TaskDetailView(task: $0) }
         .sheet(isPresented: $editing) { ProjectEditor(project: project) }
