@@ -143,6 +143,9 @@ struct PlannerCommands: Commands {
     let model: AppModel
     /// The front window's router; nil when no Planner window is focused (the commands do nothing).
     @FocusedValue(\.router) private var router
+    #if os(macOS)
+    @AppStorage(Workspace.calendarKey) private var showCalendar = true
+    #endif
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -164,6 +167,11 @@ struct PlannerCommands: Commands {
                 Button(place.title) { router?.go(place) }
                     .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
             }
+            Button("Routines") { router?.selection = .routines }
+                .keyboardShortcut("5", modifiers: .command)
+            Divider()
+            Button(showCalendar ? "Hide Calendar" : "Show Calendar") { showCalendar.toggle() }
+                .keyboardShortcut("k", modifiers: [.command, .option])
             Divider()
         }
         #endif
