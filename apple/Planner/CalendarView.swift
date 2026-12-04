@@ -72,10 +72,19 @@ struct CalendarView: View {
             }
             switch mode {
             case .month:
-                MonthGrid(month: anchor, calendar: calendar) { day in
-                    anchor = day
-                    storedMode = .day
-                }
+                MonthGrid(
+                    month: anchor, calendar: calendar,
+                    onPickDay: { day in
+                        anchor = day
+                        storedMode = .day
+                    },
+                    onTapEvent: { selectedEvent = $0 },
+                    onMark: { event, outcome, finish in Task { await model.mark(event, outcome, finish: finish) } },
+                    onMoveMonth: { direction in withAnimation(.snappy) { move(direction) } },
+                    onNewEvent: { day in
+                        router.open(.newEvent(start: calendar.date(byAdding: .hour, value: scrollHour + 1, to: day), minutes: 60))
+                    }
+                )
             case .agenda:
                 AgendaList(
                     start: calendar.startOfDay(for: anchor), days: agendaDays, calendar: calendar,
@@ -107,17 +116,7 @@ struct CalendarView: View {
                 onCreate: { start, minutes in router.open(.newEvent(start: start, minutes: minutes)) },
                 onDropText: { items, start in Task { await model.addDropped(items, at: start) } }
             )
-            #if os(iOS)
-            // Flick sideways for the next or previous day. Only quick flicks, so a slow
-            // long-press drag of a block never changes the day under it.
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 40).onEnded { value in
-                    let dx = value.predictedEndTranslation.width
-                    guard abs(dx) > 220, abs(value.translation.width) > 2 * abs(value.translation.height) else { return }
-                    withAnimation(.snappy) { move(dx < 0 ? 1 : -1) }
-                }
-            )
-            #endif
+            .daySwipe { direction in withAnimation(.snappy) { move(direction) } }
             }
         }
         .modifier(TitleUnlessInPane(title: title, inPane: paneTitle))
@@ -392,7 +391,12 @@ struct ScheduleGrid: View {
     var onDropText: ([String], Date) -> Void = { _, _ in }
 
     /// Grow with the text size, so larger labels still fit inside an hour.
-    @ScaledMetric(relativeTo: .caption) private var hourHeight: CGFloat = 52
+    @ScaledMetric(relativeTo: .caption) private var hourAtNormal: CGFloat = 52
+    /// Pinch to zoom: how tall an hour is relative to normal, saved, and while pinching.
+    @AppStorage("calendar.zoom") private var savedZoom = 1.0
+    @State private var liveZoom: Double?
+    private var zoom: Double { ZoomMath.clamp(liveZoom ?? savedZoom) }
+    private var hourHeight: CGFloat { hourAtNormal * CGFloat(zoom) }
     @ScaledMetric(relativeTo: .caption2) private var gutter: CGFloat = 52
 
     var body: some View {
@@ -432,6 +436,8 @@ struct ScheduleGrid: View {
                     // as it's dragged, and measuring against itself made it shake.
                     .coordinateSpace(.named(DayColumn.space))
                 }
+                .clearOfDock()
+                .modifier(PinchZoom(hourAtNormal: hourAtNormal, saved: savedZoom, live: $liveZoom) { savedZoom = $0 })
                 .onAppear { proxy.scrollTo(scrollToHour, anchor: .top) }
             }
         }
@@ -487,7 +493,8 @@ struct ScheduleGrid: View {
     private var hourLabels: some View {
         VStack(spacing: 0) {
             ForEach(0..<24, id: \.self) { hour in
-                Text(hourLabel(hour))
+                // Zoomed out, every other hour, so the labels don't crowd.
+                Text(zoom < 0.7 && hour % 2 == 1 ? "" : hourLabel(hour))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(width: gutter, height: hourHeight, alignment: .topTrailing)
@@ -597,7 +604,13 @@ private struct DayColumn: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .gesture(createGesture)
+                .holdToDrag(createGesture, space: Self.space, minimumDuration: 0.4) { d in
+                    switch d.phase {
+                    case .began, .changed: creating = (minutes(at: d.startLocal.y), minutes(at: d.local.y))
+                    case .ended: finishCreating()
+                    case .cancelled: creating = nil
+                    }
+                }
                 .onDrop(of: TimeDrop.types, delegate: TimeDrop(hover: $dropAt, minutesAt: minutes(at:)) { items, minutes in
                     let start = Calendar.current.date(byAdding: .minute, value: minutes, to: day) ?? day
                     onDropText(items, start)
@@ -720,21 +733,41 @@ private struct DayColumn: View {
             #if os(macOS)
             .onHover { inside in inside ? NSCursor.resizeUpDown.push() : NSCursor.pop() }
             #endif
-            .highPriorityGesture(
+            .holdToDrag(
                 DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.space))
-                    .onChanged { value in
-                        let length = Int(e.endAt.timeIntervalSince(e.startAt) / 60)
-                        let delta = Int((value.translation.height / hourHeight * 60 / 15).rounded()) * 15
-                        let minutes = max(delta, 15 - length)
-                        if resizing?.id != id || resizing?.minutes != minutes { resizing = (id, minutes) }
-                    }
-                    .onEnded { _ in
-                        guard let r = resizing else { return }
-                        resizing = nil
-                        if r.minutes != 0 { onResize(e, e.endAt.addingTimeInterval(Double(r.minutes) * 60)) }
-                    }
-            )
+                    .onChanged { value in stretch(e, id: id, by: value.translation.height) }
+                    .onEnded { _ in finishStretching(e) },
+                space: Self.space, minimumDuration: 0.25, highPriority: true
+            ) { d in
+                switch d.phase {
+                case .began, .changed: stretch(e, id: id, by: d.translation.height)
+                case .ended: finishStretching(e)
+                case .cancelled: resizing = nil
+                }
+            }
             .accessibilityHidden(true)
+    }
+
+    private func stretch(_ e: CalEvent, id: String, by height: CGFloat) {
+        let length = Int(e.endAt.timeIntervalSince(e.startAt) / 60)
+        let delta = Int((height / hourHeight * 60 / 15).rounded()) * 15
+        let minutes = max(delta, 15 - length)
+        if resizing?.id != id || resizing?.minutes != minutes { resizing = (id, minutes) }
+    }
+
+    private func finishStretching(_ e: CalEvent) {
+        guard let r = resizing else { return }
+        resizing = nil
+        if r.minutes != 0 { onResize(e, e.endAt.addingTimeInterval(Double(r.minutes) * 60)) }
+    }
+
+    /// iOS 18 and later move blocks with a UIKit hold, which a long-press menu on the same block
+    /// would fight; there the marks live in the checkbox and the event sheet instead.
+    private static var holdMovesBlocks: Bool {
+        #if os(iOS)
+        if #available(iOS 18.0, *) { return true }
+        #endif
+        return false
     }
 
     /// Mac: drag right away. iPhone: press and hold first, so scrolling still works.
@@ -794,6 +827,7 @@ private struct DayColumn: View {
             let proj = eventProject(e)
             let tint: Color = e.isTaskBlock ? proj.tint : (proj?.color.color ?? (e.source == .device ? .gray : .purple))
             let checkable = e.isTaskBlock && e.source == .local
+            let movable = e.source == .local && !e.allDay
             let past = e.endAt <= Date()
             let caption = [
                 e.isBatch ? "Quick block" : e.isTaskBlock ? proj?.label ?? "Task block" : nil,
@@ -817,16 +851,22 @@ private struct DayColumn: View {
                 .opacity(e.outcome == .done ? 0.55 : checkable && past && e.outcome == nil ? 0.8 : 1)
                 .contentShape(Rectangle())
                 .onTapGesture { onTapEvent(e) }
-                .contextMenu { if checkable { markMenu(e) } }
+                .modifier(MenuIf(on: checkable && !(movable && Self.holdMovesBlocks)) { markMenu(e) })
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(accessibilityLabel(e, project: proj, caption: caption))
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { onTapEvent(e) }
                 .accessibilityActions { if checkable { markMenu(e) } }
-            if e.source == .local && !e.allDay {
+            if movable {
                 view
                     .overlay(alignment: .bottom) { if roomForCheck { resizeHandle(e, id: "e:\(e.id)") } }
-                    .gesture(moveGesture(e, columnWidth: columnWidth))
+                    .holdToDrag(moveGesture(e, columnWidth: columnWidth), space: Self.space) { d in
+                        switch d.phase {
+                        case .began, .changed: track(e, d.translation, columnWidth)
+                        case .ended: drop(e, d.translation, columnWidth)
+                        case .cancelled: dragging = nil
+                        }
+                    }
                     #if os(macOS)
                     .help("Drag to move, or drag the bottom edge to change the length")
                     #endif
@@ -880,14 +920,27 @@ private struct DayColumn: View {
     private func label(_ title: String, start: Date, end: Date, caption: String?, struck: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(title).font(.caption.weight(.semibold)).strikethrough(struck).lineLimit(2)
-            Text([Format.time(start) + "–" + Format.time(end), caption].compactMap { $0 }.joined(separator: " · "))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            // Zoomed far out, the title alone, so short blocks stay readable.
+            if hourHeight >= 38 {
+                Text([Format.time(start) + "–" + Format.time(end), caption].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// A context menu only when there's one to show: an empty one still claims the long press.
+private struct MenuIf<Menu: View>: ViewModifier {
+    let on: Bool
+    @ViewBuilder let menu: () -> Menu
+
+    func body(content: Content) -> some View {
+        if on { content.contextMenu { menu() } } else { content }
     }
 }
 
