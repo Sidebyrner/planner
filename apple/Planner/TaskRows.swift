@@ -8,51 +8,19 @@ struct PlanRow: View {
     var onOpen: () -> Void = {}
     var onBooked: (Date?) -> Void = { _ in }
     @State private var booking = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var project: Project? { model.project(id: task.projectId) }
+    /// At accessibility text sizes the time chip moves under the text, so titles and due dates
+    /// get the full width instead of being cut off.
+    private var stacked: Bool { typeSize.isAccessibilitySize }
     private var bookable: Bool { !task.isDone && task.waitingOn == nil && model.nextBlock(for: task) == nil }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Button { Task { await model.toggleDone(task) } } label: {
-                Image(systemName: task.isDone ? "checkmark.circle.fill" : task.isWaiting ? "hourglass.circle" : "circle")
-                    .font(.title2)
-                    .foregroundStyle(task.isDone ? Color.green : project.tint.opacity(0.9))
-                    .contentTransition(.symbolEffect(.replace))
-                    .symbolEffect(.bounce, value: task.isDone)
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.pressable(scale: 0.8))
-            .disabled(task.isWaiting)
-            .sensoryFeedback(.success, trigger: task.isDone) { _, done in done }
-            .accessibilityLabel(task.isDone ? "Mark as not done" : "Mark as done")
-
-            Button(action: onOpen) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(task.title)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    // A checklist step can be long, so it gets its own line under the project.
-                    if case .step = model.nextStep(for: task) {
-                        if showProject, let project { ProjectChip(project: project) }
-                        nextStep.font(.subheadline)
-                    } else {
-                        HStack(spacing: 6) {
-                            if showProject, let project { ProjectChip(project: project) }
-                            nextStep
-                        }
-                        .font(.subheadline)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if bookable { bookButton }
+        VStack(alignment: .leading, spacing: 6) {
+            line
+            // Under the title, lined up with it, at accessibility sizes.
+            if bookable && stacked { bookButton.padding(.leading, 42) }
         }
         .padding(.vertical, 4)
         .swipeActions(edge: .leading) {
@@ -74,20 +42,103 @@ struct PlanRow: View {
         .taskDraggable(task)
     }
 
-    @ViewBuilder private var nextStep: some View {
+    /// The ring, the title and meta, and the time chip beside them at ordinary sizes.
+    private var line: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button { Task { await model.toggleDone(task) } } label: {
+                Image(systemName: task.isDone ? "checkmark.circle.fill" : task.isWaiting ? "hourglass.circle" : "circle")
+                    .font(.title2)
+                    .foregroundStyle(task.isDone ? Color.green : project.tint.opacity(0.9))
+                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.bounce, value: task.isDone)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.pressable(scale: 0.8))
+            .disabled(task.isWaiting)
+            .sensoryFeedback(.success, trigger: task.isDone) { _, done in done }
+            .accessibilityLabel(task.isDone ? "Mark as not done" : "Mark as done")
+
+            Button(action: onOpen) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(task.title)
+                        .font(.body.weight(urgent ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(stacked ? 4 : 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    // Chip and meta share a line when they fit; otherwise the chip goes above so the
+                    // due date is never the part cut off.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            if showProject, let project { ProjectChip(project: project) }
+                            meta.lineLimit(1).fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            if showProject, let project { ProjectChip(project: project) }
+                            meta.lineLimit(stacked ? 3 : 1)
+                        }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    // A checklist step can be long, so it gets its own line.
+                    if case .step(let text) = model.nextStep(for: task) {
+                        Label(text, systemImage: "arrow.turn.down.right")
+                            .labelStyle(TightLabel())
+                            .font(.subheadline)
+                            .foregroundStyle(.primary.opacity(0.75))
+                            .lineLimit(2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if bookable && !stacked { bookButton }
+        }
+    }
+
+    /// Due today, overdue, or due within the week: the only times a due date needs colour.
+    private enum Due { case overdue, today, soon(Date), later(Date) }
+
+    private var due: Due? {
+        guard let at = task.dueAt, !task.isDone else { return nil }
+        let calendar = Calendar.current
+        if at < Date() { return .overdue }
+        if calendar.isDateInToday(at) { return .today }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: Date()), to: calendar.startOfDay(for: at)).day ?? 99
+        return days < 7 ? .soon(at) : .later(at)
+    }
+
+    /// High priority or due by today: the title goes semibold so the eye lands there first.
+    private var urgent: Bool {
+        if task.priority >= 3 { return true }
+        switch due { case .overdue, .today: return true; default: return false }
+    }
+
+    /// One line, secondary: how long or when it's booked (or who it waits on), then when it's due.
+    private var meta: Text {
+        var parts: [Text] = []
         switch model.nextStep(for: task) {
         case .chase(let who):
-            Label("Chase \(who)", systemImage: "arrow.uturn.left").foregroundStyle(.red).lineLimit(1)
+            parts.append(Text("Chase \(who)").foregroundStyle(.red))
         case let .waiting(who, check):
-            Label(check.map { "\(who) · check \($0.formatted(.dateTime.weekday(.abbreviated)))" } ?? who, systemImage: "hourglass")
-                .foregroundStyle(.secondary).lineLimit(1)
-        case .step(let text):
-            Label(text, systemImage: "arrow.turn.down.right").foregroundStyle(.primary.opacity(0.8)).lineLimit(2)
+            parts.append(Text(Image(systemName: "hourglass")) + Text(" \(check.map { "\(who), check \($0.formatted(.dateTime.weekday(.abbreviated)))" } ?? who)"))
         case .booked(let at):
-            Label(Format.relative(at), systemImage: "calendar").foregroundStyle(project.tint).lineLimit(1)
+            parts.append(Text(Image(systemName: "calendar")) + Text(" \(Format.relative(at))").foregroundStyle(project.tint))
         case .takes(let minutes):
-            Label("~\(Format.duration(minutes))", systemImage: "clock").foregroundStyle(.secondary).lineLimit(1)
+            parts.append(Text("~\(Format.duration(minutes))"))
+        case .step:
+            parts.append(Text("~\(Format.duration(model.likelyMinutes(task)))"))
         }
+        switch due {
+        case .overdue: parts.append(Text("Overdue").foregroundStyle(.red))
+        case .today: parts.append(Text("Due today").foregroundStyle(.orange))
+        case .soon(let at): parts.append(Text("Due \(at.formatted(.dateTime.weekday(.abbreviated)))"))
+        case .later(let at): parts.append(Text("Due \(at.formatted(.dateTime.month(.abbreviated).day()))"))
+        case nil: break
+        }
+        return parts.dropFirst().reduce(parts[0]) { $0 + Text(" · ") + $1 }
     }
 
     /// Today's first gap that fits, unless the project keeps its own hours: then the server picks.
@@ -99,19 +150,25 @@ struct PlanRow: View {
     private var bookButton: some View {
         let minutes = model.likelyMinutes(task)
         let slot = slot(minutes)
+        // One line in one font: the time it would book, or "Next free" when the server picks.
         return Button(action: book) {
-            VStack(spacing: 0) {
+            HStack(spacing: 4) {
                 if booking {
                     ProgressView().controlSize(.small)
                 } else {
-                    Text("Book").font(.subheadline.weight(.bold))
-                    Text(slot.map(Format.shortClock) ?? "next free").font(.caption2.weight(.semibold)).opacity(0.8)
+                    Image(systemName: "calendar.badge.plus")
+                    Text(slot.map(Format.shortClock) ?? "Next free")
                 }
             }
+            .font(.subheadline.weight(.semibold).monospacedDigit())
             .foregroundStyle(Color.accentColor)
-            .frame(minWidth: 62, minHeight: 44)
-            .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.accentColor.opacity(0.3), lineWidth: 0.75))
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 10)
+            .frame(minWidth: 56, minHeight: 32)
+            .background(Color.accentColor.opacity(0.12), in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.pressable(scale: 0.9))
         .disabled(booking)
@@ -261,5 +318,15 @@ extension View {
             self
         }
         #endif
+    }
+}
+
+/// Icon and title with less space between them than the system's default.
+struct TightLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            configuration.icon
+            configuration.title
+        }
     }
 }

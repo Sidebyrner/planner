@@ -16,7 +16,7 @@ struct RoutinesView: View {
             .id(router.sheet?.id ?? "none")
             .padding(.horizontal, 16)
             .padding(.top, 8)
-            .padding(.bottom, 96) // room above the floating + button
+            .padding(.bottom, 24)
         }
         .background(Color.pageBackground)
         .navigationTitle("Routines")

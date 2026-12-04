@@ -263,7 +263,15 @@ describe('making a task from an email', () => {
     expect(task).toMatchObject({ title: 'Send Ryan the produce order', estimateMin: 20, priority: 3, projectId: project.id, dueAt: '2026-12-04T22:00:00.000Z' });
     expect(task.checklist.map((c) => c.text)).toEqual(['Check stock', 'Send order']);
     const [person] = await inbox.people();
-    expect(person.threads[0]).toMatchObject({ id: 't1', taskId: task.id, flagged: false, lastFromMe: false });
+    expect(person.threads[0]).toMatchObject({ id: 't1', taskId: task.id, flagged: false, important: false, lastFromMe: false });
+  });
+
+  it('says which threads Gmail marked Important, for the Priority view', async () => {
+    const { inbox, gmail } = start();
+    gmail.add('t1', { from: 'Ryan <ryan@farms.com>', subject: 'Quote', labels: ['IMPORTANT'] });
+    gmail.add('t2', { from: 'Shop <news@shop.com>', subject: 'Sale' });
+    const threads = (await inbox.people()).flatMap((p) => p.threads);
+    expect(Object.fromEntries(threads.map((t) => [t.id, t.important]))).toEqual({ t1: true, t2: false });
   });
 
   it('makes a follow-up waiting on the sender', async () => {
