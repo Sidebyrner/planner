@@ -44,7 +44,7 @@ struct ProjectsHomeView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 120) // room above the floating buttons
+                .padding(.bottom, 24)
                 .animation(.planner, value: items.map(\.project.id))
             }
         }

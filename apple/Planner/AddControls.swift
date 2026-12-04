@@ -303,58 +303,6 @@ extension View {
 }
 
 
-// MARK: - The floating + button (iPhone)
-
-/// Two ink buttons, bottom right: the mic speaks a task or event straight away; the + opens Task,
-/// Event, Block time and Speak (press and hold it to speak too).
-struct FloatingAddButton: View {
-    @Environment(Router.self) private var router
-    /// Set by the long press so the tap that ends it doesn't also open the tray.
-    @State private var heldForVoice = false
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Button { router.open(.voice) } label: {
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(Color.onInk)
-                    .frame(width: 48, height: 48)
-                    .background(Color.ink, in: Circle())
-                    .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
-            }
-            .buttonStyle(.pressable(scale: 0.88))
-            .accessibilityLabel("Speak")
-            .accessibilityHint("Add a task or event by voice")
-
-            Button {
-                if heldForVoice {
-                    heldForVoice = false
-                    return
-                }
-                router.open(.addTray)
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(Color.onInk)
-                    .frame(width: 60, height: 60)
-                    .background(Color.ink, in: Circle())
-                    .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
-            }
-            .buttonStyle(.pressable(scale: 0.9))
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.4).onEnded { _ in
-                    heldForVoice = true
-                    router.open(.voice)
-                }
-            )
-            .accessibilityLabel("Add")
-            .accessibilityHint("Opens Task, Event, Block time and Speak. Touch and hold to speak.")
-            .accessibilityAction(named: "Speak") { router.open(.voice) }
-        }
-        .sensoryFeedback(.impact(weight: .medium), trigger: router.sheet?.id)
-    }
-}
-
 /// The small sheet the + opens: four big choices.
 struct AddTray: View {
     @Environment(Router.self) private var router
@@ -371,7 +319,7 @@ struct AddTray: View {
                 tile("Block time", "clock.badge.checkmark", .green) { router.open(.blockTime()) }
                 tile("Speak", "mic.fill", .pink) { router.open(.voice) }
             }
-            Text("Tip: touch and hold + to start speaking. Say a task (“Order kegs by Friday 30 min #jays”) or an event (“Dentist Tuesday 3pm”).")
+            Text("Tip: the mic beside the field speaks straight away. Say a task (“Order kegs by Friday 30 min #jays”) or an event (“Dentist Tuesday 3pm”).")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
