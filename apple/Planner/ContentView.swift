@@ -259,13 +259,14 @@ struct SidebarView: View {
                 #if os(macOS)
                 case .today, .calendar: TodayView()
                 case .tasks: TaskListView()
+                case .projects: MacProjectsColumn()
                 #else
                 case .today, .calendar: NavigationStack { TodayView() }
                 case .tasks: NavigationStack { TaskListView() }
-                #endif
                 // Their own stacks, so a project or conversation opens in the sidebar with the
                 // calendar still beside it.
                 case .projects: NavigationStack { ProjectsHomeView() }
+                #endif
                 case .inbox: NavigationStack { InboxView() }
                 }
             }
