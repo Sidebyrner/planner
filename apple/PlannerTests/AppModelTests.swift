@@ -45,6 +45,17 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(m.blocksToReview(now: now).map(\.id), ["ended"])
     }
 
+    func testParkedTasksStayOffTheOpenListsAndTheBoard() throws {
+        let m = model()
+        m.restore(try state(tasks: [try task("open"), try task("idea", status: .someday), try task("held", status: .waiting)], events: []))
+        XCTAssertEqual(m.openTasks.map(\.id), ["open"])
+        XCTAssertEqual(m.somedayTasks.map(\.id), ["idea"])
+        XCTAssertEqual(m.overdue.map(\.id), [])
+        for column in AppModel.BoardColumn.allCases {
+            XCTAssertFalse(m.board(column).contains { $0.id == "idea" }, "parked task shown under \(column.rawValue)")
+        }
+    }
+
     func testMorningSuggestsPlanningTheDayFirst() {
         let morning = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: Date())!
         UserDefaults.standard.removeObject(forKey: "routine.planDay.lastDone")

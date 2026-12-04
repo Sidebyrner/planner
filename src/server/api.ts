@@ -26,6 +26,7 @@ export const LinkSchema = z.object({
     .refine((u) => /^(https?:\/\/|mailto:|tel:)/i.test(u), 'Links must start with https://, http://, mailto: or tel:'),
 });
 export const LinksSchema = z.array(LinkSchema).max(20);
+export const LabelsSchema = z.array(z.string().trim().min(1).max(40)).max(20);
 export const ContactSchema = z.object({
   name: z.string().trim().min(1).max(100),
   email: z.string().trim().email().max(200).optional(),
@@ -48,7 +49,7 @@ const taskFields = {
   priority: z.number().int().min(1).max(3),
   estimateMin: z.number().int().min(5).max(24 * 60),
   dueAt: when.nullable(),
-  status: z.enum(['todo', 'waiting', 'done']),
+  status: z.enum(['todo', 'waiting', 'done', 'someday']),
   projectId: z.string().nullable(),
   checklist: ChecklistSchema,
   waitingOn: z.string().trim().max(100).nullable(),
@@ -62,6 +63,7 @@ const taskFields = {
   afterTaskId: z.string().nullable(),
   minChunkMin: z.number().int().min(15).max(480).nullable(),
   noSplit: z.boolean(),
+  labels: LabelsSchema,
 };
 const TaskCreate = z.object(taskFields).partial().required({ title: true });
 export const EmailTask = z.object({
@@ -103,6 +105,7 @@ const projectFields = {
   windowStrict: z.boolean(),
   hostMatch: z.string().trim().max(100).nullable(),
   links: LinksSchema,
+  brief: z.string().max(10000),
 };
 const ProjectCreate = z.object(projectFields).partial().required({ name: true });
 const ProjectPatch = z.object(projectFields).partial();
@@ -252,10 +255,19 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
   r.post('/projects', h((req) => planner.createProject(ProjectCreate.parse(req.body))));
   r.patch('/projects/:id', h((req) => planner.updateProject(String(req.params.id), ProjectPatch.parse(req.body))));
   r.delete('/projects/:id', h((req) => planner.removeProject(String(req.params.id))));
+  const page = z.object({ before: when.optional(), limit: z.coerce.number().int().min(1).max(100).optional() });
+  r.get('/projects/:id/entries', h((req) => planner.listProjectEntries(String(req.params.id), page.parse(req.query))));
 
   r.post('/tasks', h((req) => planner.createTask(TaskCreate.parse(req.body))));
   r.patch('/tasks/:id', h((req) => planner.updateTask(String(req.params.id), TaskPatch.parse(req.body))));
   r.delete('/tasks/:id', h((req) => planner.deleteTask(String(req.params.id))));
+  // The activity log: entries are added, never edited. `id` is made by the app, so a change
+  // queued offline and sent twice lands once.
+  r.get('/tasks/:id/notes', h((req) => planner.listTaskNotes(String(req.params.id), page.parse(req.query))));
+  r.post('/tasks/:id/notes', h((req) => {
+    const { text, id } = z.object({ text: z.string().trim().min(1).max(2000), id: z.string().min(8).max(100).optional() }).parse(req.body);
+    return planner.addTaskNote(String(req.params.id), { text, id, author: 'user' });
+  }));
 
   r.post('/events', h((req) => planner.createEvent(EventCreate.parse(req.body))));
   r.patch('/events/:id', h((req) => planner.updateEvent(String(req.params.id), EventPatch.parse(req.body))));

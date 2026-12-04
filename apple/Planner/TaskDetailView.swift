@@ -230,7 +230,12 @@ struct TaskDetailView: View {
                 Section("Notes") {
                     TextEditor(text: $notes)
                         .frame(minHeight: 90)
+                    if !task.labels.isEmpty {
+                        LabelChips(labels: task.labels, tint: model.project(id: task.projectId).tint)
+                    }
                 }
+
+                ActivitySection(task: task)
 
                 if task.source == "gmail", let threadId = task.externalRef {
                     Section {
@@ -258,6 +263,20 @@ struct TaskDetailView: View {
                     }
                 }
 
+                if task.status == .todo || task.status == .someday {
+                    Section {
+                        Button {
+                            Task { if await model.setSomeday(task, !task.isSomeday) { dismiss() } }
+                        } label: {
+                            Label(task.isSomeday ? "Bring Back to Tasks" : "Move to Someday", systemImage: task.isSomeday ? "arrow.uturn.backward" : "moon.zzz")
+                        }
+                    } footer: {
+                        Text(task.isSomeday
+                            ? "Parked for someday: it isn't scheduled and doesn't count as open."
+                            : "Keeps it, but off your lists and the calendar. Any time booked for it is given back.")
+                    }
+                }
+
                 Section {
                     Button("Delete Task", role: .destructive) { confirmingDelete = true }
                         .confirmationDialog("Delete “\(task.title)”?", isPresented: $confirmingDelete, titleVisibility: .visible) {
@@ -273,7 +292,7 @@ struct TaskDetailView: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle(waiting ? "Waiting" : "Task")
+            .navigationTitle(waiting ? "Waiting" : task.isSomeday ? "Someday" : "Task")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

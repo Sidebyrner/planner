@@ -62,8 +62,8 @@ describe('parseCapture', () => {
 
 describe('parseCapture tags and mentions', () => {
   const projects: Project[] = [
-    { id: 'p1', name: 'Bar', tag: 'bar', color: 'amber', emoji: '', archived: false, sortOrder: 1, windows: [], windowStrict: false, hostMatch: null, links: [] },
-    { id: 'p2', name: 'Freelance', tag: 'freelance', color: 'indigo', emoji: '', archived: false, sortOrder: 2, windows: [], windowStrict: false, hostMatch: null, links: [] },
+    { id: 'p1', name: 'Bar', tag: 'bar', color: 'amber', emoji: '', archived: false, sortOrder: 1, windows: [], windowStrict: false, hostMatch: null, links: [], brief: '', journal: [] },
+    { id: 'p2', name: 'Freelance', tag: 'freelance', color: 'indigo', emoji: '', archived: false, sortOrder: 2, windows: [], windowStrict: false, hostMatch: null, links: [], brief: '', journal: [] },
   ];
   const t = (text: string) => parseCapture(text, { ...opts, projects });
 
@@ -91,8 +91,8 @@ describe('parseCapture tags and mentions', () => {
 
 describe('parseCapture waiting-on lines', () => {
   const projects: Project[] = [
-    { id: 's11', name: 'Salude 11', tag: 'salude-11', color: 'teal', emoji: '', archived: false, sortOrder: 1, windows: [], windowStrict: false, hostMatch: null, links: [] },
-    { id: 'mrb', name: 'Mr Backsplash', tag: 'mr-backsplash', color: 'rose', emoji: '', archived: false, sortOrder: 2, windows: [], windowStrict: false, hostMatch: null, links: [] },
+    { id: 's11', name: 'Salude 11', tag: 'salude-11', color: 'teal', emoji: '', archived: false, sortOrder: 1, windows: [], windowStrict: false, hostMatch: null, links: [], brief: '', journal: [] },
+    { id: 'mrb', name: 'Mr Backsplash', tag: 'mr-backsplash', color: 'rose', emoji: '', archived: false, sortOrder: 2, windows: [], windowStrict: false, hostMatch: null, links: [], brief: '', journal: [] },
   ];
   const t = (text: string) => parseCapture(text, { ...opts, projects });
 

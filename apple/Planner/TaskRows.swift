@@ -60,11 +60,15 @@ struct PlanRow: View {
         }
         .swipeActions(edge: .trailing) {
             Button { model.taskToDelete = task } label: { Label("Delete", systemImage: "trash") }.tint(.red)
+            if !task.isDone {
+                Button { Task { await model.setSomeday(task, true) } } label: { Label("Someday", systemImage: "moon.zzz") }.tint(.indigo)
+            }
         }
         .contextMenu {
             Button("Open") { onOpen() }
             Button("Mark as Done") { Task { await model.toggleDone(task) } }
             if bookable { Button("Book Next Free Time") { book() } }
+            if !task.isDone { Button("Move to Someday") { Task { await model.setSomeday(task, true) } } }
             Button("Delete…", role: .destructive) { model.taskToDelete = task }
         }
     }
