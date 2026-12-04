@@ -44,33 +44,24 @@ struct ContentView: View {
     @ViewBuilder
     private var main: some View {
         #if os(macOS)
-        NavigationSplitView {
-            SidebarView()
-                .navigationSplitViewColumnWidth(min: 320, ideal: 360)
-        } detail: {
-            CalendarView().syncBanner()
-        }
+        split
         #else
         if sizeClass == .regular {
-            NavigationSplitView {
-                SidebarView()
-                    .navigationSplitViewColumnWidth(min: 320, ideal: 380)
-            } detail: {
-                NavigationStack {
-                    CalendarView()
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button { router.open(.addTray) } label: { Label("Add", systemImage: "plus") }
-                            }
-                        }
-                        .syncBanner()
-                }
-            }
-            .onAppear { router.splitLayout = true }
+            split.onAppear { router.splitLayout = true }
         } else {
             tabs.onAppear { router.splitLayout = false }
         }
         #endif
+    }
+
+    /// Mac and wide iPad: the source list, then what it selects with the calendar beside it.
+    private var split: some View {
+        NavigationSplitView {
+            SourceList()
+                .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 300)
+        } detail: {
+            Workspace()
+        }
     }
 
     #if os(iOS)
@@ -239,52 +230,6 @@ struct PlannerTabBar: View {
     }
 }
 #endif
-
-/// The Mac and iPad sidebar: Today, the task list, projects or routines, with the calendar beside it.
-struct SidebarView: View {
-    @Environment(Router.self) private var router
-
-    var body: some View {
-        @Bindable var router = router
-        VStack(spacing: 0) {
-            Picker("View", selection: $router.place) {
-                ForEach(Router.Place.sidebar) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            Group {
-                switch router.place {
-                #if os(macOS)
-                case .today, .calendar: TodayView()
-                case .tasks: TaskListView()
-                case .projects: MacProjectsColumn()
-                #else
-                case .today, .calendar: NavigationStack { TodayView() }
-                case .tasks: NavigationStack { TaskListView() }
-                // Their own stacks, so a project or conversation opens in the sidebar with the
-                // calendar still beside it.
-                case .projects: NavigationStack { ProjectsHomeView() }
-                #endif
-                case .inbox: NavigationStack { InboxView() }
-                }
-            }
-            .frame(maxHeight: .infinity)
-            HStack {
-                SettingsButton().buttonStyle(.borderless)
-                Spacer()
-                Button { router.open(.routines) } label: { Label("Routines", systemImage: "list.bullet.rectangle.portrait") }
-                    .buttonStyle(.borderless)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-        }
-        #if os(iOS)
-        .toolbar(.hidden, for: .navigationBar)
-        #endif
-    }
-}
 
 /// A compact pill above the tab bar when the last sync failed or the server put a block back.
 struct SyncBanner: View {

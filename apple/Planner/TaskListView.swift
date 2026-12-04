@@ -11,8 +11,11 @@ enum TaskFilter: Hashable {
 struct TaskListView: View {
     @Environment(Router.self) private var router
     @Environment(AppModel.self) private var model
+    /// Set by the source list (Mac, iPad): the list shows this scope and hides its own scope bar.
+    var fixedScope: TaskScope?
     @AppStorage("tasks.mode") private var mode = TasksMode.list
-    @State private var scope: TaskScope = .all
+    @State private var pickedScope: TaskScope = .all
+    private var scope: TaskScope { fixedScope ?? pickedScope }
     @State private var filter: TaskFilter = .all
     @State private var openTask: PlannerTask?
     @State private var pickingProject = false
@@ -49,19 +52,10 @@ struct TaskListView: View {
         return words.allSatisfy { haystack.contains($0) }
     }
 
-    private func inScope(_ task: PlannerTask, _ scope: TaskScope) -> Bool {
-        switch scope {
-        case .all: true
-        case .today: [.overdue, .today].contains(model.group(for: task))
-        case .unbooked: !task.isWaiting && task.waitingOn == nil && model.nextBlock(for: task) == nil
-        case .waiting: task.waitingOn != nil
-        }
-    }
-
     var body: some View {
         let base = (model.openTasks + model.waitingTasks).filter { inProject($0) && found($0) }
-        let counts = Dictionary(uniqueKeysWithValues: TaskScope.allCases.map { s in (s, base.filter { inScope($0, s) }.count) })
-        let visible = base.filter { inScope($0, scope) }
+        let counts = Dictionary(uniqueKeysWithValues: TaskScope.allCases.map { s in (s, base.filter { model.inScope($0, s) }.count) })
+        let visible = base.filter { model.inScope($0, scope) }
 
         Group {
             if mode == .board {
@@ -75,7 +69,7 @@ struct TaskListView: View {
                 list(visible: visible, counts: counts)
             }
         }
-        .navigationTitle("Tasks")
+        .navigationTitle(fixedScope.map { $0 == .all ? "Tasks" : $0.rawValue } ?? "Tasks")
         // Text or links dragged in from another app (Mail, Safari, Notes) become tasks.
         .dropDestination(for: String.self) { items, _ in
             Task { await model.addDropped(items) }
@@ -108,7 +102,8 @@ struct TaskListView: View {
     private func list(visible: [PlannerTask], counts: [TaskScope: Int]) -> some View {
         let groups = AppModel.TaskGroup.allCases.map { g in (g, visible.filter { model.group(for: $0) == g }) }.filter { !$0.1.isEmpty }
         let done = scope == .all ? model.doneTasks.filter { inProject($0) && found($0) } : []
-        let someday = scope == .all ? model.somedayTasks.filter { inProject($0) && found($0) } : []
+        let someday = scope == .all || scope == .someday ? model.somedayTasks.filter { inProject($0) && found($0) } : []
+        let somedayOpen = showSomeday || !searchWords.isEmpty || scope == .someday
         return List {
             Section {
                 header(counts: counts)
@@ -116,7 +111,7 @@ struct TaskListView: View {
                     .listRowBackground(Color.clear)
             }
 
-            if groups.isEmpty {
+            if groups.isEmpty && !(scope == .someday && !someday.isEmpty) {
                 Section {
                     Text(model.state == nil ? "Loading…" : !searchWords.isEmpty ? "Nothing matches. Press return to add it as a task." : emptyText)
                         .foregroundStyle(.secondary)
@@ -143,12 +138,12 @@ struct TaskListView: View {
             }
 
             if !someday.isEmpty {
-                Section(isExpanded: Binding(get: { showSomeday || !searchWords.isEmpty }, set: { showSomeday = $0 })) {
+                Section(isExpanded: Binding(get: { somedayOpen }, set: { showSomeday = $0 })) {
                     ForEach(someday) { task in
                         SomedayRow(task: task, showProject: filter == .all, onOpen: { openTask = task })
                     }
                 } header: {
-                    DisclosureHeader(title: "Someday", count: someday.count, isExpanded: showSomeday || !searchWords.isEmpty) {
+                    DisclosureHeader(title: "Someday", count: someday.count, isExpanded: somedayOpen) {
                         showSomeday.toggle()
                     }
                     .font(.subheadline.weight(.semibold))
@@ -178,12 +173,13 @@ struct TaskListView: View {
         case .today: "Nothing due today."
         case .unbooked: "Everything open has time booked."
         case .waiting: "Not waiting on anyone."
+        case .someday: "Nothing parked. Swipe a task or use Move to Someday to set it aside."
         }
     }
 
     private func header(counts: [TaskScope: Int]) -> some View {
         VStack(spacing: 10) {
-            ScopeBar(scope: $scope, counts: counts)
+            if fixedScope == nil { ScopeBar(scope: $pickedScope, counts: counts) }
             HStack(spacing: 8) {
                 projectButton
                 Spacer(minLength: 4)
@@ -263,7 +259,12 @@ enum TasksMode: String {
 
 enum TaskScope: String, CaseIterable, Identifiable {
     case all = "All", today = "Today", unbooked = "Unbooked", waiting = "Waiting"
+    /// Parked tasks. Its own row in the source list; on iPhone they are a group under All.
+    case someday = "Someday"
     var id: String { rawValue }
+
+    /// The scopes in the list's own bar.
+    static let bar: [TaskScope] = [.all, .today, .unbooked, .waiting]
 }
 
 extension TaskFilter {
@@ -278,7 +279,7 @@ private struct ScopeBar: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ForEach(TaskScope.allCases) { s in
+            ForEach(TaskScope.bar) { s in
                 let on = scope == s
                 Button { withAnimation(.planner) { scope = s } } label: {
                     VStack(spacing: 1) {

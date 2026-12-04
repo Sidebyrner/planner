@@ -71,6 +71,7 @@ struct PlanRow: View {
             if !task.isDone { Button("Move to Someday") { Task { await model.setSomeday(task, true) } } }
             Button("Delete…", role: .destructive) { model.taskToDelete = task }
         }
+        .taskDraggable(task)
     }
 
     @ViewBuilder private var nextStep: some View {
@@ -208,6 +209,7 @@ struct TaskRow: View {
             }
             Button("Delete…", role: .destructive) { model.taskToDelete = task }
         }
+        .taskDraggable(task)
     }
 
     private var details: some View {
@@ -245,3 +247,19 @@ struct TaskRow: View {
 }
 
 /// Type a task or event in plain language. The server shows how it reads it before saving.
+
+extension View {
+    /// Lets a task row be dragged onto the calendar (to book it) or onto a project in the source
+    /// list (to file it). Mac and iPad only: on iPhone there is nowhere to drop it.
+    @ViewBuilder func taskDraggable(_ task: PlannerTask) -> some View {
+        #if os(macOS)
+        draggable(PlannerLink.task(task.id).url.absoluteString)
+        #else
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            draggable(PlannerLink.task(task.id).url.absoluteString)
+        } else {
+            self
+        }
+        #endif
+    }
+}

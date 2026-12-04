@@ -6,6 +6,9 @@ import UniformTypeIdentifiers
 /// everything Planner owns is coloured by project. Tick a task block to mark it done (and finish
 /// its task); right-click or long-press it for Missed and the rest. On the Mac, drag a Planner block to move it.
 struct CalendarView: View {
+    /// Shows the date as a heading in the pane instead of as the window's title. For the Mac
+    /// workspace, where the window is titled by what's beside the calendar.
+    var paneTitle = false
     @Environment(Router.self) private var router
     @Environment(AppModel.self) private var model
     @State private var anchor = Date()
@@ -56,6 +59,14 @@ struct CalendarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if paneTitle {
+                Text(title)
+                    .font(.title3.weight(.semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .accessibilityAddTraits(.isHeader)
+            }
             if let proposal = model.proposal {
                 ProposalBar(proposal: proposal)
             }
@@ -109,7 +120,7 @@ struct CalendarView: View {
             #endif
             }
         }
-        .navigationTitle(title)
+        .modifier(TitleUnlessInPane(title: title, inPane: paneTitle))
         .toolbar {
             ToolbarItem {
                 Picker("View", selection: $storedMode) {
@@ -928,5 +939,14 @@ private struct TimeDrop: DropDelegate {
         return await withCheckedContinuation { continuation in
             _ = provider.loadTransferable(type: type) { continuation.resume(returning: try? $0.get()) }
         }
+    }
+}
+
+/// The calendar's date as the navigation title, unless the pane shows it itself.
+private struct TitleUnlessInPane: ViewModifier {
+    let title: String
+    let inPane: Bool
+    func body(content: Content) -> some View {
+        if inPane { content } else { content.navigationTitle(title) }
     }
 }
