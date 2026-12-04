@@ -19,6 +19,19 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(router.selection, .today)
     }
 
+    func testCalendarTabStaysOnCalendarOnIPhone() {
+        let router = Router()
+        router.splitLayout = false
+        router.tap(.inbox)
+        router.tap(.calendar)
+        XCTAssertEqual(router.place, .calendar)
+        router.go(.today)
+        router.go(.calendar)
+        XCTAssertEqual(router.place, .calendar)
+        router.follow(.calendar)
+        XCTAssertEqual(router.place, .calendar)
+    }
+
     func testPickingARowKeepsTheTabInStep() {
         let router = Router()
         router.selection = .project("p1")

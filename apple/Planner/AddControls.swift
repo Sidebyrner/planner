@@ -199,7 +199,10 @@ final class Router {
 
     func go(_ place: Place) {
         self.place = splitLayout && place == .calendar ? .today : place
-        if selection.place != self.place { selection = SidebarItem(self.place) }
+        // Move the source list only to a row that is this place. The calendar has no row, and
+        // selecting Today for it would pull the iPhone tab back to Today.
+        let row = SidebarItem(self.place)
+        if row.place == self.place, selection.place != self.place { selection = row }
     }
 
     /// A tab tapped: switch to it, or if it's already showing, go back to its first page.
