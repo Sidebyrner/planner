@@ -18,7 +18,7 @@ struct TodayView: View {
                 content(now: context.date)
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 96) // room above the floating + button
+            .padding(.bottom, 24)
         }
         .background(Color.pageBackground)
         .navigationTitle("Today")
