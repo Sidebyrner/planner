@@ -392,6 +392,20 @@ final class AppModel {
         await perform { try await $0.deleteEvent(id: event.id) }
     }
 
+    /// Show a calendar event as free (other work can be booked over it), for this one or
+    /// every event in its series. Showing it as busy again clears both, so nothing lingers.
+    @discardableResult
+    func setFree(_ event: CalEvent, _ free: Bool, series: Bool) async -> Bool {
+        await perform { api in
+            if free {
+                _ = try await api.setEventFree(id: event.id, free: true, series: series)
+            } else {
+                if event.repeats { _ = try await api.setEventFree(id: event.id, free: false, series: true) }
+                _ = try await api.setEventFree(id: event.id, free: false, series: false)
+            }
+        }
+    }
+
     /// What to plan: everything open, only what fits today, or chosen tasks.
     enum PlanScope: Equatable {
         case all

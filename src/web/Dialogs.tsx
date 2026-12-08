@@ -546,6 +546,8 @@ export type EventDraft = {
   source: CalEvent['source'];
   allDay: boolean;
   ignored?: boolean;
+  free?: boolean;
+  calendarFree?: boolean;
 };
 
 export function EventDialog(props: {
@@ -556,6 +558,8 @@ export function EventDialog(props: {
   onMark: (outcome: 'done' | 'missed' | 'clear') => Promise<void>;
   /** Leave a calendar event (or its series) out of planning, or bring it back. */
   onIgnore: (scope: 'event' | 'series', ignore: boolean) => Promise<void>;
+  /** Show it as free (still on the calendar, other work can go over it), or as busy again. */
+  onFree: (scope: 'event' | 'series', free: boolean) => Promise<void>;
   onClose: () => void;
 }) {
   const { event } = props;
@@ -605,6 +609,34 @@ export function EventDialog(props: {
           Notes
           <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </label>
+        {!isNew && !event.taskId && !event.taskIds?.length && !event.allDay && !event.ignored && (
+          <>
+            {event.calendarFree ? (
+              <p className="hint">Shown as free in your calendar, so tasks can be planned over it.</p>
+            ) : event.free ? (
+              <>
+                <p className="hint">Shown as free: tasks can be planned over it.</p>
+                <div className="row-btns">
+                  <button type="button" className="btn" disabled={busy} onClick={() => run(() => props.onFree('event', false))}>
+                    Show as busy
+                  </button>
+                  <button type="button" className="btn" disabled={busy} title="Every event in this repeating series" onClick={() => run(() => props.onFree('series', false))}>
+                    Show the series as busy
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="row-btns">
+                <button type="button" className="btn" disabled={busy} title="Keep it on the calendar, but let tasks be planned over it" onClick={() => run(() => props.onFree('event', true))}>
+                  Show as free
+                </button>
+                <button type="button" className="btn" disabled={busy} title="Every event in this repeating series" onClick={() => run(() => props.onFree('series', true))}>
+                  Show the series as free
+                </button>
+              </div>
+            )}
+          </>
+        )}
         {!isNew && !event.taskId && !event.taskIds?.length && (
           <div className="row-btns">
             {event.ignored ? (

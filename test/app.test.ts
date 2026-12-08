@@ -494,7 +494,7 @@ describe('MCP server', () => {
   it('lets an agent capture, plan and complete work end to end', async () => {
     const client = await connectClient();
     const tools = (await client.listTools()).tools.map((t) => t.name);
-    expect(tools).toEqual(expect.arrayContaining(['get_agenda', 'create_task', 'propose_schedule', 'apply_schedule', 'find_free_slots', 'capture', 'get_now', 'ignore_event', 'update_settings']));
+    expect(tools).toEqual(expect.arrayContaining(['get_agenda', 'create_task', 'propose_schedule', 'apply_schedule', 'find_free_slots', 'capture', 'get_now', 'ignore_event', 'set_event_free', 'update_settings']));
 
     const task = await call(client, 'create_task', { title: 'Prep tasting menu', estimateMin: 60, priority: 3 });
     const proposal = await call(client, 'propose_schedule');
@@ -629,6 +629,37 @@ describe('device sync (iOS and macOS apps)', () => {
 
     // Planner refuses to edit what the device owns.
     await expect(planner.updateEvent(mirrored[0].id, { title: 'x' })).rejects.toThrow(/Change it there/);
+  });
+
+  it('shows device events as free from the calendar, one at a time or by series, and keeps the flag across syncs', async () => {
+    const planner = await startWithDevice();
+    const shift = (day: number, extra: Record<string, unknown> = {}) => ({
+      externalId: `shift@${inDays(day, 15)}`, title: "Rosie's shift", startAt: inDays(day, 15), endAt: inDays(day, 23), ...extra,
+    });
+    await sync({ events: [shift(1, { free: true }), shift(2)] });
+    await api('POST', '/api/login', { password: 'pw' });
+    const status = () => planner.listEvents().filter((e) => e.source === 'device').map((e) => [e.startAt, e.free || e.calendarFree, planner.schedulingStatus(e)]);
+    expect(status()).toEqual([[inDays(1, 15), true, 'free'], [inDays(2, 15), false, 'busy']]);
+
+    const second = planner.listEvents().find((e) => e.startAt === inDays(2, 15))!;
+    let r = await api('POST', `/api/events/${second.id}/free`, { scope: 'event', free: true });
+    expect(r.status).toBe(200);
+    expect(r.body.event).toMatchObject({ free: true });
+    await sync({ events: [shift(1, { free: true }), shift(2)] }); // a later sync keeps it
+    expect(status().map((s) => s[2])).toEqual(['free', 'free']);
+
+    // A series covers occurrences that arrive later.
+    r = await api('POST', `/api/events/${second.id}/free`, { scope: 'series', free: true });
+    expect(r.body.freeSeries).toEqual(['shift']);
+    await sync({ events: [shift(1, { free: true }), shift(2), shift(3)] });
+    expect(status().map((s) => s[2])).toEqual(['free', 'free', 'free']);
+    expect((await api('GET', '/api/state')).body.events.every((e: any) => e.free || e.calendarFree)).toBe(true);
+
+    r = await api('POST', `/api/events/${second.id}/free`, { scope: 'series', free: false });
+    expect(status().map((s) => s[2])).toEqual(['free', 'busy', 'busy']);
+    // The calendar's own Free can only be changed in the calendar.
+    const first = planner.listEvents().find((e) => e.startAt === inDays(1, 15))!;
+    expect((await api('POST', `/api/events/${first.id}/free`, { scope: 'event', free: false })).status).toBe(400);
   });
 
   it('schedules around device events and returns blocks for the Planner calendar', async () => {

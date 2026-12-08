@@ -135,12 +135,17 @@ struct DayStrip: View {
                         let tint = event.isTaskBlock || model.projectFor(event) != nil ? model.projectFor(event).tint : Color.gray
                         Button { onEvent(event) } label: {
                             RoundedRectangle(cornerRadius: 6)
-                                .fill(tint.opacity(event.isTaskBlock ? 0.85 : 0.45))
+                                .fill(tint.opacity(event.isTaskBlock ? 0.85 : event.showsFree ? 0.2 : 0.45))
+                                .overlay {
+                                    if event.showsFree {
+                                        RoundedRectangle(cornerRadius: 6).strokeBorder(tint, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                                    }
+                                }
                                 .overlay(alignment: .leading) {
                                     if w > 54 {
                                         Text(event.title)
                                             .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(event.showsFree ? AnyShapeStyle(.primary) : AnyShapeStyle(.white))
                                             .lineLimit(1)
                                             .padding(.horizontal, 5)
                                     }
@@ -149,7 +154,7 @@ struct DayStrip: View {
                         .buttonStyle(.plain)
                         .frame(width: w, height: 40)
                         .offset(x: x(event.startAt))
-                        .accessibilityLabel("\(event.title), \(Format.time(event.startAt)) to \(Format.time(event.endAt))")
+                        .accessibilityLabel("\(event.title), \(Format.time(event.startAt)) to \(Format.time(event.endAt))\(event.showsFree ? ", shown as free" : "")")
                     }
 
                     if calendar.isDateInToday(day), Date() > start, Date() < end {

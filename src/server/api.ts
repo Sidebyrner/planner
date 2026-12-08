@@ -148,6 +148,7 @@ export const SettingsPatch = z
     busyMatch: z.array(z.string().trim().min(1).max(100)).max(20),
     ignoreMatch: z.array(z.string().trim().min(1).max(100)).max(50),
     ignoredSeries: z.array(z.string().min(1).max(500)).max(200),
+    freeSeries: z.array(z.string().min(1).max(500)).max(200),
     rebookAfterHours: z.number().int().min(0).max(72),
     breaks: z.array(WindowSchema).max(14),
     dailyCapMin: z.number().int().min(0).max(24 * 60),
@@ -293,6 +294,12 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
   r.post('/events/:id/ignore', h((req) => {
     const { scope, ignore } = z.object({ scope: z.enum(['event', 'series']), ignore: z.boolean() }).parse(req.body);
     return planner.ignoreEvent(String(req.params.id), { scope, ignore });
+  }));
+
+  // Show a calendar event (or its whole series) as free: it stays on the calendar, other work can go over it.
+  r.post('/events/:id/free', h((req) => {
+    const { scope, free } = z.object({ scope: z.enum(['event', 'series']), free: z.boolean() }).parse(req.body);
+    return planner.setEventFree(String(req.params.id), { scope, free });
   }));
 
   r.post('/capture', h((req) => {

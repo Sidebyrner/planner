@@ -726,6 +726,13 @@ button.block,
   background: var(--marigold);
 }
 
+/* Shown as free: still on the calendar, but tasks can be planned over it. */
+.block.is-event.is-free,
+.block.is-event.has-project.is-free {
+  opacity: 0.6;
+  border-left-style: dashed;
+}
+
 .block.is-task.is-lit,
 .block.is-task:hover {
   box-shadow: 0 0 0 2px var(--ink);

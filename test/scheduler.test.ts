@@ -19,7 +19,7 @@ const task = (p: Partial<Task>): Task => ({
 });
 const event = (startAt: string, endAt: string, p: Partial<CalEvent> = {}): CalEvent => ({
   id: `e${++n}`, title: 'Meeting', notes: '', startAt, endAt, allDay: false, taskId: null, googleId: null, externalId: null,
-  source: 'local', projectId: null, taskIds: [], ignored: false, outcome: null, ...p,
+  source: 'local', projectId: null, taskIds: [], ignored: false, free: false, calendarFree: false, outcome: null, ...p,
 });
 const project = (p: Partial<Project>): Project => ({
   id: `p${++n}`, name: 'Project', tag: `p${n}`, color: 'teal', emoji: '', archived: false, sortOrder: 0,
@@ -241,6 +241,38 @@ describe('busyMatch', () => {
     expect(open.length).toBeGreaterThan(0);
     const blocked = findFreeSlots([trip], { ...settings, busyMatch: ['trip'] }, { from: now, to: new Date('2026-11-24T05:00:00Z') });
     expect(blocked).toEqual([]);
+  });
+});
+
+describe('events shown as free', () => {
+  const shift = () => event('2026-11-23T14:00:00Z', '2026-11-24T00:00:00Z', { title: "Rosie's shift", source: 'device', externalId: 'shift-1@2026-11-23T14:00:00Z' });
+
+  it('lets other work be booked over a free event', () => {
+    const t = task({});
+    const busy = proposeSchedule({ tasks: [t], events: [shift()], settings, now });
+    expect(busy.blocks[0]?.startAt ?? '').not.toBe('2026-11-23T14:00:00.000Z');
+    const free = proposeSchedule({ tasks: [t], events: [shift()].map((e) => ({ ...e, free: true })), settings, now });
+    expect(free.blocks[0].startAt).toBe('2026-11-23T14:00:00.000Z');
+  });
+
+  it('honours the calendar\'s own Free and a free series', () => {
+    const t = task({});
+    const fromCalendar = proposeSchedule({ tasks: [t], events: [{ ...shift(), calendarFree: true }], settings, now });
+    expect(fromCalendar.blocks[0].startAt).toBe('2026-11-23T14:00:00.000Z');
+    const bySeries = proposeSchedule({ tasks: [t], events: [shift()], settings: { ...settings, freeSeries: ['shift-1'] }, now });
+    expect(bySeries.blocks[0].startAt).toBe('2026-11-23T14:00:00.000Z');
+  });
+
+  it('is still the host project\'s own time', () => {
+    const jays = project({ hostMatch: "rosie's shift", windowStrict: true });
+    const mine = task({ projectId: jays.id });
+    const { blocks } = proposeSchedule({ tasks: [mine], events: [{ ...shift(), free: true }], settings, projects: [jays], now });
+    expect(blocks[0].startAt).toBe('2026-11-23T14:00:00.000Z');
+  });
+
+  it('loses to a busyMatch rule', () => {
+    const slots = findFreeSlots([{ ...shift(), free: true }], { ...settings, busyMatch: ['shift'] }, { from: now, to: new Date('2026-11-24T05:00:00Z') });
+    expect(slots).toEqual([]);
   });
 });
 

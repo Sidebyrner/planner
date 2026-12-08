@@ -20,7 +20,7 @@ describe('schema migrations', () => {
     old.close();
 
     const store = new Store(path);
-    expect(store.schemaVersion).toBe(5);
+    expect(store.schemaVersion).toBe(6);
     expect(store.getTask('t1')).toMatchObject({ title: 'Old task', checklist: [], projectId: null });
     // Labels, the activity log, briefs and journals arrive on an old database with nothing lost.
     expect(store.getTask('t1')).toMatchObject({ labels: [], activity: [], activityCount: 0, version: 1 });

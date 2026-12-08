@@ -251,7 +251,8 @@ extension MirroredEvent {
             notes: notes?.isEmpty == true ? nil : notes,
             startAt: event.start,
             endAt: event.end,
-            allDay: event.allDay
+            allDay: event.allDay,
+            free: event.isFree ? true : nil
         )
     }
 }

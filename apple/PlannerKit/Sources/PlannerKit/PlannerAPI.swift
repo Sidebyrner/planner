@@ -109,6 +109,14 @@ public struct PlannerAPI: Sendable {
         _ = try await call("DELETE", "api/events/\(id)", as: OK.self)
     }
 
+    /// Show a calendar event as free, for this occurrence or its whole series, or undo it.
+    /// It stays on the calendar; other work can be booked over it.
+    public func setEventFree(id: String, free: Bool, series: Bool) async throws -> CalEvent {
+        struct Body: Encodable { var scope: String; var free: Bool }
+        struct Result: Decodable { var event: CalEvent }
+        return try await call("POST", "api/events/\(id)/free", body: Body(scope: series ? "series" : "event", free: free), as: Result.self).event
+    }
+
     /// How the server would read `text`, without saving anything.
     public func previewCapture(_ text: String) async throws -> Captured {
         struct Body: Encodable { var text: String; var preview = true }

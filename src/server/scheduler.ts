@@ -76,7 +76,7 @@ export function workWindows(settings: Settings, from: number, to: number, kind?:
   return windowsFrom(ranges, settings.timezone, from, to);
 }
 
-type IgnoreSettings = Pick<Settings, 'ignoreMatch' | 'ignoredSeries'>;
+type IgnoreSettings = Pick<Settings, 'ignoreMatch' | 'ignoredSeries' | 'freeSeries'>;
 
 /** Events the scheduler acts as if were not there: flagged one by one, by series, or by title. */
 export function ignoreMatcher(settings: Partial<IgnoreSettings> | undefined): (e: CalEvent) => boolean {
@@ -87,6 +87,18 @@ export function ignoreMatcher(settings: Partial<IgnoreSettings> | undefined): (e
     if (e.ignored || (series.size && series.has(seriesKey(e)))) return true;
     const title = e.title.toLowerCase();
     return needles.some((n) => title.includes(n));
+  };
+}
+
+/**
+ * Events shown as free: still on the calendar, and still a project's host time, but other
+ * work may go over them. Set in Planner (one event or its series) or by the source calendar.
+ */
+export function freeMatcher(settings: Partial<Pick<Settings, 'freeSeries'>> | undefined): (e: CalEvent) => boolean {
+  const series = new Set(settings?.freeSeries ?? []);
+  return (e) => {
+    if (isBlock(e)) return false; // Planner's own blocks always count
+    return !!e.free || !!e.calendarFree || (series.size > 0 && series.has(seriesKey(e)));
   };
 }
 
@@ -125,10 +137,11 @@ function busyFrom(
   const longEnough = (settings?.bufferMinEventMin ?? 0) * MIN;
   const alwaysBusy = busyMatcher(settings);
   const ignored = ignoreMatcher(settings);
+  const free = freeMatcher(settings);
   // All-day events (birthdays, holidays, out-of-office markers) don't block time,
-  // unless the user marked them as always busy. Always-busy wins over ignore.
+  // unless the user marked them as always busy. Always-busy wins over ignore and free.
   return events
-    .filter((e) => alwaysBusy(e) || (!e.allDay && !ignored(e)))
+    .filter((e) => alwaysBusy(e) || (!e.allDay && !ignored(e) && !free(e)))
     .map((e) => {
       const start = Date.parse(e.startAt);
       const end = Date.parse(e.endAt);

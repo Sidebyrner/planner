@@ -33,7 +33,7 @@ public enum DayMath {
         let snap = 5 * 60.0
         var cursor = Date(timeIntervalSinceReferenceDate: (windowStart.timeIntervalSinceReferenceDate / snap).rounded(.up) * snap)
         var gaps: [Gap] = []
-        let busy = events.filter { !$0.allDay && !$0.ignored && $0.endAt > cursor && $0.startAt < windowEnd }.sorted { $0.startAt < $1.startAt }
+        let busy = events.filter { !$0.allDay && !$0.ignored && !$0.showsFree && $0.endAt > cursor && $0.startAt < windowEnd }.sorted { $0.startAt < $1.startAt }
         for event in busy {
             if event.startAt > cursor { gaps.append(Gap(start: cursor, end: min(event.startAt, windowEnd))) }
             cursor = max(cursor, event.endAt)

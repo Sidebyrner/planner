@@ -266,6 +266,9 @@ struct EventDetailView: View {
                 if event.isTaskBlock && event.source == .local {
                     BlockOutcomeSection(event: model.event(id: event.id) ?? event)
                 }
+                if !event.isTaskBlock && !event.allDay && !event.ignored {
+                    ShowAsFreeSection(event: model.event(id: event.id) ?? event)
+                }
                 if !event.notes.isEmpty {
                     Section("Notes") { Text(event.notes) }
                 }
@@ -303,6 +306,64 @@ struct EventDetailView: View {
         case .local: event.isTaskBlock ? "Planner (task block)" : "Planner"
         case .device: "Your calendars (read-only here)"
         case .google: "Google Calendar"
+        }
+    }
+}
+
+/// A straight line down the middle of its frame, for a dashed edge.
+private struct VerticalLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { p in
+            p.move(to: CGPoint(x: rect.midX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        }
+    }
+}
+
+/// Busy or free for planning: a free event stays on the calendar (and is still its
+/// project's own time), but other tasks can be booked over it.
+private struct ShowAsFreeSection: View {
+    @Environment(AppModel.self) private var model
+    let event: CalEvent
+    @State private var working = false
+    @State private var askScope = false
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(get: { event.showsFree }, set: change)) {
+                Label("Show as Free", systemImage: "calendar.badge.checkmark")
+            }
+            .disabled(working || event.calendarFree)
+        } header: {
+            Text("Planning")
+        } footer: {
+            Text(footer)
+        }
+        .confirmationDialog("Show as free", isPresented: $askScope, titleVisibility: .visible) {
+            Button("This Event Only") { set(true, series: false) }
+            Button("All Events in the Series") { set(true, series: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This event repeats.")
+        }
+    }
+
+    private var footer: String {
+        if event.calendarFree { return "Your calendar shows this event as free. Change it to Busy there to block the time." }
+        return event.showsFree
+            ? "Tasks can be planned during this event. It stays on your calendar."
+            : "Turn on to let other tasks be planned during this event. It stays on your calendar."
+    }
+
+    private func change(_ on: Bool) {
+        if on && event.repeats { askScope = true } else { set(on, series: false) }
+    }
+
+    private func set(_ on: Bool, series: Bool) {
+        working = true
+        Task {
+            await model.setFree(event, on, series: series)
+            working = false
         }
     }
 }
@@ -831,6 +892,7 @@ private struct DayColumn: View {
             let past = e.endAt <= Date()
             let caption = [
                 e.isBatch ? "Quick block" : e.isTaskBlock ? proj?.label ?? "Task block" : nil,
+                e.showsFree ? "Free" : nil,
                 e.outcome == .missed ? "Missed" : nil,
                 checkable && past && e.outcome == nil ? "Did it happen?" : nil,
             ].compactMap { $0 }
@@ -841,9 +903,14 @@ private struct DayColumn: View {
                 let end = moved.addingTimeInterval(e.endAt.timeIntervalSince(e.startAt) + Double(added) * 60)
                 label(e.title, start: moved, end: end, caption: caption.isEmpty ? nil : caption.joined(separator: " · "), struck: e.outcome == .done)
             }
-                .background(tint.opacity(e.isTaskBlock ? 0.28 : 0.16), in: RoundedRectangle(cornerRadius: 6))
+                .background(tint.opacity(e.isTaskBlock ? 0.28 : e.showsFree ? 0.07 : 0.16), in: RoundedRectangle(cornerRadius: 6))
                 .overlay(alignment: .leading) {
-                    Rectangle().fill(tint).frame(width: 3).clipShape(RoundedRectangle(cornerRadius: 1.5))
+                    // Shown as free: a dashed edge instead of a solid one, so tasks over it read as allowed.
+                    if e.showsFree {
+                        VerticalLine().stroke(tint, style: StrokeStyle(lineWidth: 3, dash: [5, 4])).frame(width: 3)
+                    } else {
+                        Rectangle().fill(tint).frame(width: 3).clipShape(RoundedRectangle(cornerRadius: 1.5))
+                    }
                 }
                 .overlay {
                     if e.outcome == .missed { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.orange, lineWidth: 1.5) }

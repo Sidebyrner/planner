@@ -440,6 +440,10 @@ export function App() {
             await actStrict(() => api('POST', `/events/${eventOpen.id}/ignore`, { scope, ignore }));
             setEventOpen(null);
           }}
+          onFree={async (scope, free) => {
+            await actStrict(() => api('POST', `/events/${eventOpen.id}/free`, { scope, free }));
+            setEventOpen(null);
+          }}
         />
       )}
 
