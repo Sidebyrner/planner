@@ -11,8 +11,10 @@ public struct DeviceEvent: Hashable, Sendable {
     public var end: Date
     public var allDay: Bool
     public var isRecurring: Bool
+    /// The event's Show As is Free.
+    public var isFree: Bool
 
-    public init(identifier: String, calendarID: String, title: String, notes: String? = nil, start: Date, end: Date, allDay: Bool = false, isRecurring: Bool = false) {
+    public init(identifier: String, calendarID: String, title: String, notes: String? = nil, start: Date, end: Date, allDay: Bool = false, isRecurring: Bool = false, isFree: Bool = false) {
         self.identifier = identifier
         self.calendarID = calendarID
         self.title = title
@@ -21,6 +23,7 @@ public struct DeviceEvent: Hashable, Sendable {
         self.end = end
         self.allDay = allDay
         self.isRecurring = isRecurring
+        self.isFree = isFree
     }
 
     /// Unique per occurrence, as the server's `externalId` requires.
@@ -247,7 +250,8 @@ extension DeviceEvent {
             start: event.startDate,
             end: event.endDate,
             allDay: event.isAllDay,
-            isRecurring: event.hasRecurrenceRules || event.isDetached
+            isRecurring: event.hasRecurrenceRules || event.isDetached,
+            isFree: event.availability == .free
         )
     }
 }

@@ -6,7 +6,7 @@ import type { Gmail, GoogleCalendar } from './google.js';
 import { Inbox } from './inbox.js';
 import { suggestedEstimate, weekInsights } from './insights.js';
 import { nextDue, showFromFor } from './recurrence.js';
-import { batchTitle, busyMatcher, findFreeSlots, ignoreMatcher, proposeSchedule } from './scheduler.js';
+import { batchTitle, busyMatcher, findFreeSlots, freeMatcher, ignoreMatcher, proposeSchedule } from './scheduler.js';
 import type { EventInput, ProjectInput, Store, TaskInput } from './store.js';
 
 /** A block to book: one task, or a batch of short tasks sharing one block. */
@@ -433,8 +433,12 @@ export class Planner {
 
   // ---- events
 
+  /** Events in the range, with a series shown as free folded into each occurrence's `free`. */
   listEvents(range: { from?: string; to?: string } = {}): CalEvent[] {
-    return this.store.listEvents(range);
+    const events = this.store.listEvents(range);
+    const series = new Set(this.store.getSettings().freeSeries);
+    if (!series.size) return events;
+    return events.map((e) => (!e.free && !e.taskId && !e.taskIds.length && series.has(seriesKey(e)) ? { ...e, free: true } : e));
   }
 
   async createEvent(input: EventInput & { title: string; startAt: string; endAt: string }): Promise<CalEvent> {
@@ -597,11 +601,40 @@ export class Planner {
     return { event: this.store.getEvent(id)!, ignoredSeries: settings.ignoredSeries };
   }
 
+  /**
+   * Show an event as free (scope "event"), every occurrence of its series ("series"), or
+   * undo either. It stays on the calendar, and is still its project's host time, but
+   * other work may be booked over it. The flag lives in Planner, not in the calendar.
+   */
+  setEventFree(id: string, opts: { scope: 'event' | 'series'; free: boolean }): { event: CalEvent; freeSeries: string[] } {
+    const event = this.store.getEvent(id);
+    if (!event) throw new NotFound(`No event with id ${id}`);
+    if (event.taskId || event.taskIds.length) throw new UserError('That is a Planner task block; it always counts as busy.');
+    let settings = this.store.getSettings();
+    const key = seriesKey(event);
+    if (opts.scope === 'event') {
+      this.store.updateEvent(id, { free: opts.free });
+    } else {
+      const rest = settings.freeSeries.filter((s) => s !== key);
+      settings = this.store.setSettings({ freeSeries: opts.free ? [...rest, key] : rest });
+      // Undoing a series also clears any one-off flags inside it.
+      if (!opts.free) {
+        for (const e of this.store.listEvents()) if (e.free && seriesKey(e) === key) this.store.updateEvent(e.id, { free: false });
+      }
+    }
+    const updated = this.store.getEvent(id)!;
+    if (!opts.free && updated.calendarFree) {
+      throw new UserError('Your calendar marks this event as free. Change it to busy in the calendar app instead.');
+    }
+    return { event: { ...updated, free: updated.free || settings.freeSeries.includes(key) }, freeSeries: settings.freeSeries };
+  }
+
   /** Whether the scheduler counts this event as busy, and why not if it doesn't. */
   schedulingStatus(e: CalEvent): 'busy' | 'free' | 'ignored' {
     const settings = this.store.getSettings();
     if (busyMatcher(settings)(e)) return 'busy';
     if (ignoreMatcher(settings)(e)) return 'ignored';
+    if (freeMatcher(settings)(e)) return 'free';
     return e.allDay ? 'free' : 'busy';
   }
 
@@ -826,7 +859,7 @@ export class Planner {
     const asEvents: CalEvent[] = first.blocks.map((b, i) => ({
       id: `proposed-${i}`, title: b.title, notes: '', startAt: b.startAt, endAt: b.endAt, allDay: false,
       taskId: b.taskId, googleId: null, externalId: null, source: 'local', projectId: b.projectId ?? null,
-      taskIds: b.taskIds ?? [], ignored: false, outcome: null,
+      taskIds: b.taskIds ?? [], ignored: false, free: false, calendarFree: false, outcome: null,
     }));
     const displaced = [...new Set(release.flatMap((e) => (e.taskId ? [e.taskId] : e.taskIds)))];
     const second = proposeSchedule({

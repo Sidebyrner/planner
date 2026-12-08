@@ -197,6 +197,14 @@ export interface CalEvent {
   source: 'local' | 'google' | 'device';
   /** Set on this one event: the scheduler treats it as if it were not there. */
   ignored: boolean;
+  /**
+   * "Show as free", set in Planner: the event stays on the calendar (and is still a
+   * project's host time) but other work may be booked over it. For a whole series,
+   * see Settings.freeSeries; listEvents folds that in.
+   */
+  free: boolean;
+  /** The source calendar marks it Free (Apple "Show As: Free", Google "Show as available"). */
+  calendarFree: boolean;
   /** For a task block once it's over: whether the work happened. */
   outcome: 'done' | 'missed' | null;
 }
@@ -229,6 +237,8 @@ export interface Settings {
   ignoreMatch: string[];
   /** Series keys (see seriesKey) of repeating events the scheduler ignores. */
   ignoredSeries: string[];
+  /** Series keys of repeating events shown as free: on the calendar, but not blocking time. */
+  freeSeries: string[];
   /** Kept free inside working hours, e.g. lunch on weekdays 12:00–13:00. */
   breaks: TimeWindow[];
   /** Most minutes of task blocks in one day. 0 = no limit. */

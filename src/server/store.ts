@@ -145,6 +145,13 @@ const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       ALTER TABLE projects ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
     `);
   },
+  // 6. "Show as free": set in Planner (free) or by the source calendar (source_free).
+  (db) => {
+    db.exec(`
+      ALTER TABLE events ADD COLUMN free INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE events ADD COLUMN source_free INTEGER NOT NULL DEFAULT 0;
+    `);
+  },
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -167,6 +174,7 @@ export const DEFAULT_SETTINGS: Settings = {
   busyMatch: [],
   ignoreMatch: [],
   ignoredSeries: [],
+  freeSeries: [],
 };
 
 type Row = Record<string, any>;
@@ -254,6 +262,8 @@ const toEvent = (r: Row): CalEvent => ({
   projectId: r.effective_project_id ?? r.project_id ?? null,
   taskIds: parseJson<string[]>(r.task_ids, []),
   ignored: !!r.ignored,
+  free: !!r.free,
+  calendarFree: !!r.source_free,
   outcome: r.outcome ?? null,
 });
 
@@ -309,7 +319,7 @@ export type TaskInput = Partial<
 export type EventInput = Partial<
   Pick<
     CalEvent,
-    'title' | 'notes' | 'startAt' | 'endAt' | 'allDay' | 'taskId' | 'googleId' | 'externalId' | 'source' | 'projectId' | 'taskIds' | 'ignored' | 'outcome'
+    'title' | 'notes' | 'startAt' | 'endAt' | 'allDay' | 'taskId' | 'googleId' | 'externalId' | 'source' | 'projectId' | 'taskIds' | 'ignored' | 'free' | 'calendarFree' | 'outcome'
   >
 >;
 export type ProjectInput = Partial<Omit<Project, 'id' | 'journal' | 'version'>>;
@@ -741,8 +751,8 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO events (id, title, notes, start_at, end_at, all_day, task_id, google_id, external_id, source,
-           project_id, task_ids)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           project_id, task_ids, free, source_free)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -757,6 +767,8 @@ export class Store {
         input.source ?? 'local',
         input.projectId ?? null,
         JSON.stringify(input.taskIds ?? []),
+        input.free ? 1 : 0,
+        input.calendarFree ? 1 : 0,
       );
     return this.getEvent(id)!;
   }
@@ -773,7 +785,7 @@ export class Store {
     this.db
       .prepare(
         `UPDATE events SET title = ?, notes = ?, start_at = ?, end_at = ?, all_day = ?,
-         task_id = ?, google_id = ?, external_id = ?, source = ?, project_id = ?, task_ids = ?, ignored = ?, outcome = ? WHERE id = ?`,
+         task_id = ?, google_id = ?, external_id = ?, source = ?, project_id = ?, task_ids = ?, ignored = ?, free = ?, source_free = ?, outcome = ? WHERE id = ?`,
       )
       .run(
         next.title,
@@ -788,6 +800,8 @@ export class Store {
         ownProject,
         JSON.stringify(next.taskIds ?? []),
         next.ignored ? 1 : 0,
+        next.free ? 1 : 0,
+        next.calendarFree ? 1 : 0,
         next.outcome ?? null,
         id,
       );

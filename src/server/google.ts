@@ -222,7 +222,7 @@ export class GoogleCalendar extends GoogleAccount {
         const endAt = allDay ? DateTime.fromISO(g.end.date, { zone }).toUTC().toISO()! : new Date(g.end.dateTime).toISOString();
         if (endAt <= startAt) continue;
         seen.add(g.id);
-        const fields = { title: g.summary || '(no title)', notes: g.description ?? '', startAt, endAt, allDay };
+        const fields = { title: g.summary || '(no title)', notes: g.description ?? '', startAt, endAt, allDay, calendarFree: g.transparency === 'transparent' };
         const existing = this.store.getEventByGoogleId(g.id);
         if (existing) {
           this.store.updateEvent(existing.id, fields);

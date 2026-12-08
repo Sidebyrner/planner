@@ -97,6 +97,9 @@ final class AppModel {
     @ObservationIgnored var likelyCache: [String: Int] = [:]
     /// Today's free stretches as of a minute, so every row's "7 AM" chip shares one pass.
     @ObservationIgnored var gapsCache: (minute: Int, gaps: [Gap])?
+    /// Each event's project, worked out once per state: the calendar asks for every block on
+    /// every draw, and matching mirrored events by title means walking all projects.
+    @ObservationIgnored private var eventProjects: [String: Project?] = [:]
     var proposal: ScheduleProposal?
     private(set) var isSyncing = false
     /// When a sync last went through, kept across launches for the "Last synced" note.
@@ -389,6 +392,20 @@ final class AppModel {
         await perform { try await $0.deleteEvent(id: event.id) }
     }
 
+    /// Show a calendar event as free (other work can be booked over it), for this one or
+    /// every event in its series. Showing it as busy again clears both, so nothing lingers.
+    @discardableResult
+    func setFree(_ event: CalEvent, _ free: Bool, series: Bool) async -> Bool {
+        await perform { api in
+            if free {
+                _ = try await api.setEventFree(id: event.id, free: true, series: series)
+            } else {
+                if event.repeats { _ = try await api.setEventFree(id: event.id, free: false, series: true) }
+                _ = try await api.setEventFree(id: event.id, free: false, series: false)
+            }
+        }
+    }
+
     /// What to plan: everything open, only what fits today, or chosen tasks.
     enum PlanScope: Equatable {
         case all
@@ -496,6 +513,7 @@ final class AppModel {
         sizedDone = nil
         likelyCache = [:]
         gapsCache = nil
+        eventProjects = [:]
     }
 
     func task(id: String?) -> PlannerTask? {
@@ -554,6 +572,14 @@ final class AppModel {
     /// The project an event belongs to: its own, or for a mirrored event the project whose
     /// host text it contains or whose name it starts with ("Rosie's shift" → Rosie's).
     func projectFor(_ event: CalEvent) -> Project? {
+        let key = "\(event.id)|\(event.title)|\(event.projectId ?? "")"
+        if let known = eventProjects[key] { return known }
+        let found = findProject(for: event)
+        eventProjects[key] = found
+        return found
+    }
+
+    private func findProject(for event: CalEvent) -> Project? {
         if let p = project(id: event.projectId) { return p }
         guard event.source != .local else { return nil }
         let title = event.title.lowercased()

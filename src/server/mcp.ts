@@ -110,7 +110,7 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
   /** Open-task view with what's left to schedule and when it's next on the calendar. */
   /** Hide a repeating task until its lead time comes. */
   const shown = (now: number) => (t: Task) => !t.showFrom || Date.parse(t.showFrom) <= now;
-  /** busy = blocks time, free = doesn't (all-day), ignored = the user said to leave it out. */
+  /** busy = blocks time, free = doesn't (all-day, or shown as free), ignored = the user said to leave it out. */
   const withScheduling = (e: CalEvent) => ({ ...e, scheduling: planner.schedulingStatus(e) });
 
   /** Waiting-on work by person: what is past its follow-up (back on the open list) and what is still pending. */
@@ -586,6 +586,25 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
   );
 
   server.registerTool(
+    'set_event_free',
+    {
+      title: 'Show an event as free',
+      description:
+        'Keep a calendar event on the calendar but let other work be booked over it (a slow shift, a class you can work ' +
+        'through), for that one occurrence (scope "event") or every occurrence of its series ("series"). Unlike ' +
+        'ignore_event, the event still shows everywhere and still counts as its project\'s host time, so that project\'s ' +
+        'tasks go there first. free false undoes it. Events the calendar itself marks Free are already free. A busyMatch ' +
+        'title rule still wins.',
+      inputSchema: {
+        id: z.string().describe('Event id'),
+        scope: z.enum(['event', 'series']).optional().describe('Default "event".'),
+        free: z.boolean().optional().describe('Default true.'),
+      },
+    },
+    tool(({ id, scope, free }) => planner.setEventFree(id, { scope: scope ?? 'event', free: free ?? true })),
+  );
+
+  server.registerTool(
     'get_settings',
     {
       title: 'Get settings',
@@ -720,7 +739,7 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
       title: 'List events',
       description:
         'Calendar events overlapping a time range, including task blocks (those have a taskId). Defaults to the next 7 ' +
-        'days. scheduling says whether each one blocks time: busy, free (all-day) or ignored.',
+        'days. scheduling says whether each one blocks time: busy, free (all-day or shown as free) or ignored.',
       inputSchema: { from: when.optional(), to: when.optional() },
       annotations: { readOnlyHint: true },
     },

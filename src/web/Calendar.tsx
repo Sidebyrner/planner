@@ -262,14 +262,15 @@ export function Calendar(props: Props) {
                   const checkable = isTask && e.source === 'local' && it.height >= 24;
                   const unmarked = isTask && e.source === 'local' && !e.outcome && Date.parse(e.endAt) <= now.getTime();
                   const state = e.outcome === 'done' ? ' is-done' : e.outcome === 'missed' ? ' is-missed' : unmarked ? ' is-unmarked' : '';
-                  const status = e.outcome === 'done' ? ', done' : e.outcome === 'missed' ? ', missed' : unmarked ? ', did it happen?' : '';
+                  const shownFree = !isTask && (e.free || e.calendarFree);
+                  const status = e.outcome === 'done' ? ', done' : e.outcome === 'missed' ? ', missed' : unmarked ? ', did it happen?' : shownFree ? ', shown as free' : '';
                   return (
                     <div
                       key={it.key}
                       role="button"
                       tabIndex={0}
                       aria-label={`${e.title}, ${range}${status}`}
-                      className={`block ${isTask ? 'is-task' : 'is-event'}${short ? ' is-short' : ''}${lit ? ' is-lit' : ''}${eProject ? ' has-project' : ''}${checkable ? ' has-check' : ''}${state}`}
+                      className={`block ${isTask ? 'is-task' : 'is-event'}${short ? ' is-short' : ''}${lit ? ' is-lit' : ''}${eProject ? ' has-project' : ''}${checkable ? ' has-check' : ''}${shownFree ? ' is-free' : ''}${state}`}
                       style={{ ...style, ...projectStyle(eProject) }}
                       onKeyDown={(ev) => {
                         if (ev.target !== ev.currentTarget || (ev.key !== 'Enter' && ev.key !== ' ')) return;

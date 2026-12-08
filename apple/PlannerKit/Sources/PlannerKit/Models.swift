@@ -394,11 +394,20 @@ public struct CalEvent: Codable, Identifiable, Hashable, Sendable {
     public var taskIds: [String] = []
     /// The scheduler leaves this event out (set with ignore_event).
     public var ignored: Bool = false
+    /// "Show as free", set in Planner (this event or its series): it stays on the calendar,
+    /// and is still its project's own time, but other work can be booked over it.
+    public var free: Bool = false
+    /// The source calendar marks it Free (Show As: Free in Calendar, "available" in Google).
+    public var calendarFree: Bool = false
     /// For a finished task block: whether the work happened.
     public var outcome: BlockOutcome? = nil
 
     /// A block reserved for one task, or a Quick block for several.
     public var isTaskBlock: Bool { taskId != nil || !taskIds.isEmpty }
+    /// One occurrence of a repeating calendar event (device ids carry "@<start>").
+    public var repeats: Bool { source == .device && (externalId?.contains("@") ?? false) }
+    /// Other work can be booked over it (Planner's own blocks always count as busy).
+    public var showsFree: Bool { !isTaskBlock && (free || calendarFree) }
     public var isBatch: Bool { !taskIds.isEmpty }
     public var isReadOnly: Bool { source == .device }
     /// Every task this block is for.
@@ -425,7 +434,7 @@ public struct CalEvent: Codable, Identifiable, Hashable, Sendable {
 
 extension CalEvent {
     private enum CodingKeys: String, CodingKey {
-        case id, title, notes, startAt, endAt, allDay, taskId, googleId, externalId, source, projectId, taskIds, ignored, outcome
+        case id, title, notes, startAt, endAt, allDay, taskId, googleId, externalId, source, projectId, taskIds, ignored, free, calendarFree, outcome
     }
 
     public init(from decoder: Decoder) throws {
@@ -443,6 +452,8 @@ extension CalEvent {
         projectId = try c.decodeIfPresent(String.self, forKey: .projectId)
         taskIds = try c.decodeIfPresent([String].self, forKey: .taskIds) ?? []
         ignored = try c.decodeIfPresent(Bool.self, forKey: .ignored) ?? false
+        free = try c.decodeIfPresent(Bool.self, forKey: .free) ?? false
+        calendarFree = try c.decodeIfPresent(Bool.self, forKey: .calendarFree) ?? false
         outcome = try? c.decodeIfPresent(BlockOutcome.self, forKey: .outcome)
     }
 }
@@ -1037,6 +1048,8 @@ public struct MirroredEvent: Encodable, Hashable, Sendable {
     public var startAt: Date
     public var endAt: Date
     public var allDay: Bool
+    /// The calendar shows it as Free. Left out when busy, so older servers see what they used to.
+    public var free: Bool? = nil
 }
 
 public enum BlockChange: Encodable, Hashable, Sendable {

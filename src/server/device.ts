@@ -37,6 +37,8 @@ export const DeviceSync = z.object({
         startAt: when,
         endAt: when,
         allDay: z.boolean().optional(),
+        /** The calendar shows it as Free (EKEventAvailability.free). */
+        free: z.boolean().optional(),
       }),
     )
     .max(5000),
@@ -112,7 +114,7 @@ export async function syncDevice(planner: Planner, input: DeviceSyncInput): Prom
       const endAt = iso(e.endAt);
       if (endAt <= startAt || seen.has(e.externalId)) continue;
       seen.add(e.externalId);
-      const fields = { title: e.title || '(no title)', notes: e.notes ?? '', startAt, endAt, allDay: !!e.allDay };
+      const fields = { title: e.title || '(no title)', notes: e.notes ?? '', startAt, endAt, allDay: !!e.allDay, calendarFree: !!e.free };
       const existing = store.getEventByExternalId('device', e.externalId);
       if (existing) store.updateEvent(existing.id, fields);
       else store.createEvent({ ...fields, externalId: e.externalId, source: 'device' });

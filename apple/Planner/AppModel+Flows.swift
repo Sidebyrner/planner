@@ -169,7 +169,8 @@ extension AppModel {
 
     /// Where you are right now: inside a project's own time, or free until the next thing.
     func currentWindow(now: Date = Date()) -> Window? {
-        let events = todayEvents.filter { !$0.ignored }
+        // An event shown as free doesn't take the time, unless it is a project's own time.
+        let events = todayEvents.filter { !$0.ignored && (!$0.showsFree || hostProject(for: $0) != nil) }
         if let current = events.last(where: { $0.startAt <= now && $0.endAt > now }) {
             if let project = hostProject(for: current) {
                 return Window(kind: .hosted(project), start: now, end: current.endAt, until: current)
