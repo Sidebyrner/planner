@@ -280,7 +280,11 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
 
   r.post('/events', h((req) => planner.createEvent(EventCreate.parse(req.body))));
   r.patch('/events/:id', h((req) => planner.updateEvent(String(req.params.id), EventPatch.parse(req.body))));
-  r.delete('/events/:id', h((req) => planner.deleteEvent(String(req.params.id))));
+  // ?span=future on an event from the device's calendars also deletes the rest of its series.
+  r.delete('/events/:id', h((req) => {
+    const { span } = z.object({ span: z.enum(['this', 'future']).optional() }).parse(req.query);
+    return planner.deleteEvent(String(req.params.id), { span });
+  }));
   // How a task block went: done takes its time off the estimate (finish completes its tasks),
   // missed proposes new time, clear un-marks it.
   r.post('/events/:id/outcome', h((req) => {
@@ -314,9 +318,11 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
   }));
 
   r.post('/schedule/propose', h((req) => {
-    // Optional: only these tasks ("plan my top 3").
-    const { taskIds } = z.object({ taskIds: z.array(z.string()).max(200).optional() }).parse(req.body ?? {});
-    return planner.propose({ taskIds });
+    // Optional: only these tasks ("plan my top 3"), and only up to a date ("the next 3 days").
+    const { taskIds, until } = z
+      .object({ taskIds: z.array(z.string()).max(200).optional(), until: when.optional() })
+      .parse(req.body ?? {});
+    return planner.propose({ taskIds, until: until ? new Date(until) : undefined });
   }));
   r.post('/schedule/apply', h(async (req) => {
     const { blocks, release } = z

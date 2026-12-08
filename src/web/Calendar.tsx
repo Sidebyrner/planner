@@ -277,7 +277,7 @@ export function Calendar(props: Props) {
                         ev.preventDefault();
                         props.onOpenEvent(e);
                       }}
-                      draggable={e.source !== 'device'}
+                      draggable={!e.allDay}
                       title={`${e.title}, ${range}${status}`}
                       onDragStart={(ev) => {
                         if (resizingRef.current) return ev.preventDefault();
@@ -311,7 +311,7 @@ export function Calendar(props: Props) {
                       )}
                       <span className="block-title">{e.title}</span>
                       {!short && <span className="block-time">{e.outcome === 'missed' ? `${range} · missed` : range}</span>}
-                      {e.source !== 'device' && !e.allDay && (
+                      {!e.allDay && (
                         <span
                           className="block-resize"
                           aria-hidden="true"

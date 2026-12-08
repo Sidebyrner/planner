@@ -105,8 +105,11 @@ public struct PlannerAPI: Sendable {
         try await call("PATCH", "api/events/\(id)", body: patch)
     }
 
-    public func deleteEvent(id: String) async throws {
-        _ = try await call("DELETE", "api/events/\(id)", as: OK.self)
+    /// Delete an event. For one from the device's calendars, `span: .future` also deletes the
+    /// rest of its series.
+    public func deleteEvent(id: String, span: DeviceEdit.Span = .this) async throws {
+        let query = span == .future ? "?span=future" : ""
+        _ = try await call("DELETE", "api/events/\(id)\(query)", as: OK.self)
     }
 
     /// Show a calendar event as free, for this occurrence or its whole series, or undo it.
@@ -131,10 +134,11 @@ public struct PlannerAPI: Sendable {
     }
 
     /// Blocks for every open task, or only `taskIds` ("plan my top 3").
-    public func proposeSchedule(taskIds: [String]? = nil) async throws -> ScheduleProposal {
-        struct Body: Encodable { var taskIds: [String] }
-        if let taskIds { return try await call("POST", "api/schedule/propose", body: Body(taskIds: taskIds)) }
-        return try await call("POST", "api/schedule/propose")
+    /// Preview blocks for open tasks (or just `taskIds`), up to `until` when given.
+    public func proposeSchedule(taskIds: [String]? = nil, until: Date? = nil) async throws -> ScheduleProposal {
+        struct Body: Encodable { var taskIds: [String]?; var until: Date? }
+        if taskIds == nil && until == nil { return try await call("POST", "api/schedule/propose") }
+        return try await call("POST", "api/schedule/propose", body: Body(taskIds: taskIds, until: until))
     }
 
     /// Record how a task block went. `nil` un-marks it (undoing a done). `finish` with

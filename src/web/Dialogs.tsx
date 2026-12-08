@@ -1,7 +1,7 @@
 import QRCode from 'qrcode';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { checklistFromNotes } from '../shared/checklist';
-import { PROJECT_COLORS, type CalEvent, type ChecklistItem, type GmailStatus, type GoogleStatus, type Project, type ProjectColor, type Recurrence, type Settings, type Task, type TimeWindow } from '../shared/types';
+import { occurrenceStart, PROJECT_COLORS, type CalEvent, type ChecklistItem, type GmailStatus, type GoogleStatus, type Project, type ProjectColor, type Recurrence, type Settings, type Task, type TimeWindow } from '../shared/types';
 import { projectLabel, projectStyle } from './projects';
 import { api, fmtWhen, fromLocalInput, toLocalInput } from './util';
 
@@ -548,12 +548,14 @@ export type EventDraft = {
   ignored?: boolean;
   free?: boolean;
   calendarFree?: boolean;
+  externalId?: string | null;
 };
 
 export function EventDialog(props: {
   event: EventDraft;
   onSave: (patch: { title: string; startAt: string; endAt: string; notes: string }) => Promise<void>;
-  onDelete: () => Promise<void>;
+  /** For a repeating event from the device's calendars, 'future' also deletes the rest of the series. */
+  onDelete: (span?: 'this' | 'future') => Promise<void>;
   /** How a task block went: done (finish its tasks), missed (find new time), or clear the mark. */
   onMark: (outcome: 'done' | 'missed' | 'clear') => Promise<void>;
   /** Leave a calendar event (or its series) out of planning, or bring it back. */
@@ -564,6 +566,8 @@ export function EventDialog(props: {
 }) {
   const { event } = props;
   const isNew = !event.id;
+  const fromDevice = event.source === 'device';
+  const repeats = fromDevice && !!event.externalId && occurrenceStart(event.externalId) !== null;
   const [title, setTitle] = useState(event.title);
   const [start, setStart] = useState(toLocalInput(event.startAt));
   const [end, setEnd] = useState(toLocalInput(event.endAt));
@@ -586,10 +590,15 @@ export function EventDialog(props: {
       <form onSubmit={onSubmit}>
         {event.taskId && <p className="hint">Time reserved for a task. Moving or removing it leaves the task itself alone.</p>}
         {event.source === 'google' && <p className="hint">From Google Calendar. Changes you save here are written back to it.</p>}
-        {event.source === 'device' && <p className="hint">From the calendar on your Mac or iPhone. Change it there; Planner picks it up on the next sync.</p>}
+        {fromDevice && (
+          <p className="hint">
+            From your Apple Calendar. {event.allDay ? 'Move all-day events there; you can delete it here.' : 'You can move or delete it here; change anything else there.'} Changes
+            are made in your calendar the next time your Mac syncs.
+          </p>
+        )}
         <label>
           Title
-          <input value={title} onChange={(e) => setTitle(e.target.value)} required autoFocus={isNew} disabled={!!event.taskId} />
+          <input value={title} onChange={(e) => setTitle(e.target.value)} required autoFocus={isNew} disabled={!!event.taskId || fromDevice} />
         </label>
         {event.allDay ? (
           <p className="hint">All-day event on {fmtWhen(event.startAt, false)}.</p>
@@ -607,7 +616,7 @@ export function EventDialog(props: {
         )}
         <label>
           Notes
-          <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />
+          <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} disabled={fromDevice} />
         </label>
         {!isNew && !event.taskId && !event.taskIds?.length && !event.allDay && !event.ignored && (
           <>
@@ -657,9 +666,20 @@ export function EventDialog(props: {
         )}
         {error && <p className="form-error">{error}</p>}
         <footer>
-          {!isNew && event.source !== 'device' && (
-            <button type="button" className="btn btn-danger" disabled={busy} onClick={() => run(props.onDelete)}>
-              {event.taskId ? 'Remove block' : 'Delete event'}
+          {!isNew && (
+            <button type="button" className="btn btn-danger" disabled={busy} onClick={() => run(() => props.onDelete('this'))}>
+              {event.taskId ? 'Remove block' : repeats ? 'Delete this event' : 'Delete event'}
+            </button>
+          )}
+          {!isNew && repeats && (
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={busy}
+              title="This occurrence and every later one in the series"
+              onClick={() => confirm(`Delete "${event.title}" and every later event in the series?`) && run(() => props.onDelete('future'))}
+            >
+              Delete all future events
             </button>
           )}
           <span className="spacer" />
@@ -679,7 +699,7 @@ export function EventDialog(props: {
               </>
             )
           ) : null}
-          {event.source !== 'device' && (
+          {!(fromDevice && event.allDay) && (
             <button className="btn btn-primary" disabled={busy}>
               {isNew ? 'Add event' : 'Save changes'}
             </button>

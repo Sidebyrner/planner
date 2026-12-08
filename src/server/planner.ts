@@ -1,4 +1,4 @@
-import { seriesKey, type CalEvent, type Captured, type FreeSlot, type Project, type ProjectEntry, type ScheduleProposal, type Settings, type Task, type TaskNote } from '../shared/types.js';
+import { occurrenceStart, seriesKey, type CalEvent, type DeviceEdit, type Captured, type FreeSlot, type Project, type ProjectEntry, type ScheduleProposal, type Settings, type Task, type TaskNote } from '../shared/types.js';
 import { matchProject, parseCapture, parseCaptureLines } from './capture.js';
 import { randomUUID } from 'node:crypto';
 import { Conflict, NotFound, UserError } from './errors.js';
@@ -7,7 +7,7 @@ import { Inbox } from './inbox.js';
 import { suggestedEstimate, weekInsights } from './insights.js';
 import { nextDue, showFromFor } from './recurrence.js';
 import { batchTitle, busyMatcher, findFreeSlots, freeMatcher, ignoreMatcher, proposeSchedule } from './scheduler.js';
-import type { EventInput, ProjectInput, Store, TaskInput } from './store.js';
+import { iso, type EventInput, type ProjectInput, type Store, type TaskInput } from './store.js';
 
 /** A block to book: one task, or a batch of short tasks sharing one block. */
 export type Booking = { startAt: string; endAt: string; taskId?: string; taskIds?: string[] };
@@ -34,7 +34,6 @@ export interface BlockDetail {
 const RELEASES_TIME = new Set<Task['status']>(['done', 'waiting', 'someday']);
 
 export { NotFound } from './errors.js';
-export class ReadOnly extends Conflict {}
 
 /**
  * A write pinned with ifVersion: refused, with nothing written, when the task or project has
@@ -453,18 +452,16 @@ export class Planner {
     return event;
   }
 
-  private assertEditable(id: string): CalEvent {
+  private getEditable(id: string): CalEvent {
     const event = this.store.getEvent(id);
     if (!event) throw new NotFound(`No event with id ${id}`);
-    if (event.source === 'device') {
-      throw new ReadOnly('This event comes from the calendar on your Mac or iPhone. Change it there; Planner picks it up on the next sync.');
-    }
     return event;
   }
 
   async updateEvent(id: string, patch: EventInput): Promise<CalEvent> {
-    this.assertEditable(id);
+    const current = this.getEditable(id);
     const { googleId: _g, externalId: _x, source: _s, ...safe } = patch;
+    if (current.source === 'device') return this.updateDeviceEvent(current, safe);
     const event = this.store.updateEvent(id, safe)!;
     await this.withGoogle(async () => {
       const googleId = await this.google.push(event);
@@ -473,10 +470,117 @@ export class Planner {
     return this.store.getEvent(id)!;
   }
 
-  async deleteEvent(id: string): Promise<void> {
-    const event = this.assertEditable(id);
+  /**
+   * Delete an event. For one from the device's calendars, `span: 'future'` also deletes every
+   * later occurrence of its series; the calendar bridge makes the change in Apple Calendar.
+   */
+  async deleteEvent(id: string, opts: { span?: 'this' | 'future' } = {}): Promise<void> {
+    const event = this.getEditable(id);
+    if (event.source === 'device') return this.deleteDeviceEvent(event, opts.span ?? 'this');
     this.store.deleteEvent(id);
     if (event.googleId) await this.withGoogle(() => this.google.remove(event.googleId!));
+  }
+
+  // MARK: Edits to events from the device's calendars
+
+  /** Edits waiting for the calendar bridge to make them in Apple Calendar, oldest first. */
+  pendingDeviceEdits(): DeviceEdit[] {
+    return this.store.getValue<DeviceEdit[]>('device_edits') ?? [];
+  }
+
+  private savePendingDeviceEdits(edits: DeviceEdit[]): void {
+    this.store.setValue('device_edits', edits);
+  }
+
+  /**
+   * Only the time goes back to the calendar. The project is Planner's own note on the event, so
+   * it can change too; anything else is refused rather than silently lost on the next sync.
+   */
+  private updateDeviceEvent(event: CalEvent, patch: EventInput): CalEvent {
+    const changed = (Object.keys(patch) as (keyof EventInput)[]).filter(
+      (k) => patch[k] !== undefined && patch[k] !== event[k as keyof CalEvent],
+    );
+    const other = changed.filter((k) => !['startAt', 'endAt', 'projectId'].includes(k));
+    if (other.length) {
+      throw new UserError('Only the time of an event from your calendar can be changed in Planner. Change the rest in the Calendar app.');
+    }
+    const moves = changed.includes('startAt') || changed.includes('endAt');
+    if (moves && event.allDay) throw new UserError('All-day events from your calendar can only be moved in the Calendar app.');
+    const startAt = iso(patch.startAt ?? event.startAt);
+    const endAt = iso(patch.endAt ?? event.endAt);
+    if (moves && endAt <= startAt) throw new UserError('An event must end after it starts.');
+    this.store.transaction(() => {
+      if (changed.includes('projectId')) {
+        this.checkProject(patch.projectId);
+        this.store.updateEvent(event.id, { projectId: patch.projectId ?? null });
+      }
+      if (!moves) return;
+      this.store.updateEvent(event.id, { startAt, endAt });
+      const edits = this.pendingDeviceEdits();
+      const earlier = edits.find((e) => e.kind === 'move' && e.externalId === event.externalId);
+      const rest = edits.filter((e) => e !== earlier);
+      rest.push({
+        id: randomUUID(),
+        externalId: event.externalId!,
+        title: event.title,
+        kind: 'move',
+        span: 'this',
+        // A second move before the bridge got to the first still starts from where the calendar has it.
+        occurrenceStartAt: earlier?.occurrenceStartAt ?? event.startAt,
+        startAt,
+        endAt,
+        createdAt: new Date().toISOString(),
+      });
+      this.savePendingDeviceEdits(rest);
+    });
+    return this.store.getEvent(event.id)!;
+  }
+
+  private deleteDeviceEvent(event: CalEvent, span: 'this' | 'future'): void {
+    const edits = this.pendingDeviceEdits();
+    const earlier = edits.find((e) => e.kind === 'move' && e.externalId === event.externalId);
+    const occurrenceStartAt = earlier?.occurrenceStartAt ?? event.startAt;
+    const key = seriesKey(event);
+    const from = Date.parse(occurrenceStartAt);
+    const gone =
+      span === 'future'
+        ? this.store
+            .listEvents({ from: occurrenceStartAt })
+            .filter((e) => e.source === 'device' && seriesKey(e) === key && Date.parse(occurrenceStartOf(e)) >= from)
+        : [event];
+    if (!gone.some((e) => e.id === event.id)) gone.push(event);
+    const goneIds = new Set(gone.map((e) => e.externalId));
+    this.store.transaction(() => {
+      gone.forEach((e) => this.store.deleteEvent(e.id));
+      this.savePendingDeviceEdits([
+        // A move of something now deleted has nothing left to do.
+        ...edits.filter((e) => !(e.kind === 'move' && goneIds.has(e.externalId))),
+        {
+          id: randomUUID(),
+          externalId: event.externalId!,
+          title: event.title,
+          kind: 'delete',
+          span,
+          occurrenceStartAt,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+    });
+  }
+
+  /**
+   * The bridge reports back on the edits it was handed: drop the ones it made, and the ones it
+   * couldn't (their events come back with the next mirror). Returns why the failed ones failed.
+   */
+  settleDeviceEdits(applied: string[], failed: { id: string; reason: string }[]): { id: string; reason: string }[] {
+    const done = new Set([...applied, ...failed.map((f) => f.id)]);
+    const edits = this.pendingDeviceEdits();
+    if (!edits.some((e) => done.has(e.id))) return [];
+    this.savePendingDeviceEdits(edits.filter((e) => !done.has(e.id)));
+    return failed.flatMap((f) => {
+      const edit = edits.find((e) => e.id === f.id);
+      return edit ? [{ id: f.id, reason: `Couldn't ${edit.kind === 'delete' ? 'delete' : 'move'} "${edit.title}" in your calendar: ${f.reason}` }] : [];
+    });
   }
 
   /**
@@ -551,7 +655,7 @@ export class Planner {
   /** Where Planner's picture of the calendar comes from, and how fresh it is. */
   calendarSources(): {
     sourceOfTruth: 'google' | 'device' | 'none';
-    device: { lastSyncAt: string | null; minutesAgo: number | null; name: string | null };
+    device: { lastSyncAt: string | null; minutesAgo: number | null; name: string | null; pendingEdits: number };
     google: ReturnType<GoogleCalendar['status']>;
   } {
     const device = this.store.getValue<{ at: string }>('device_last_sync');
@@ -563,6 +667,7 @@ export class Planner {
         lastSyncAt: device?.at ?? null,
         minutesAgo: device ? Math.round((Date.now() - Date.parse(device.at)) / 60000) : null,
         name: bridge?.name ?? null,
+        pendingEdits: this.pendingDeviceEdits().length,
       },
       google,
     };
@@ -574,12 +679,13 @@ export class Planner {
     this.store.transaction(() => ids.forEach((id) => this.store.deleteEvent(id)));
     this.store.setValue('device_bridge', null);
     this.store.setValue('device_last_sync', null);
+    this.store.setValue('device_edits', null);
     return ids.length;
   }
 
   /**
    * Have the scheduler ignore an event (scope "event"), every occurrence of its
-   * series ("series"), or undo either. Works on read-only device events too:
+   * series ("series"), or undo either. Works on device events too:
    * the flag lives in Planner, not in the calendar.
    */
   ignoreEvent(id: string, opts: { scope: 'event' | 'series'; ignore: boolean }): { event: CalEvent; ignoredSeries: string[] } {
@@ -804,7 +910,7 @@ export class Planner {
     return findFreeSlots(events, this.store.getSettings(), { from, to, minMinutes: opts.minMinutes });
   }
 
-  propose(opts: { taskIds?: string[]; now?: Date } = {}): ScheduleProposal {
+  propose(opts: { taskIds?: string[]; now?: Date; until?: Date } = {}): ScheduleProposal {
     this.requireTimezone();
     const now = opts.now ?? new Date();
     return proposeSchedule({
@@ -815,6 +921,7 @@ export class Planner {
       projects: this.store.listProjects(),
       now,
       taskIds: opts.taskIds,
+      until: opts.until,
     });
   }
 
@@ -929,4 +1036,9 @@ export class Planner {
       throw err;
     }
   }
+}
+
+/** Where a device occurrence sits in its series: the start its id carries, else its own start. */
+export function occurrenceStartOf(e: Pick<CalEvent, 'externalId' | 'startAt'>): string {
+  return (e.externalId && occurrenceStart(e.externalId)) || e.startAt;
 }

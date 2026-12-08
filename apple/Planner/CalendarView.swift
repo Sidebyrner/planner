@@ -14,7 +14,8 @@ struct CalendarView: View {
     @State private var anchor = Date()
     @State private var selectedProposal: ProposedBlock?
     @State private var selectedEvent: CalEvent?
-    @State private var planning = false
+    /// The Plan sheet: nil when closed, else whether it offers the range picker.
+    @State private var planSheet: PlanSheetMode?
     @AppStorage("calendarMode") private var storedMode: CalendarMode = Self.defaultMode
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -67,8 +68,8 @@ struct CalendarView: View {
                     .padding(.vertical, 8)
                     .accessibilityAddTraits(.isHeader)
             }
-            if let proposal = model.proposal {
-                ProposalBar(proposal: proposal)
+            if let proposal = model.proposal, planSheet == nil {
+                ProposalBar(proposal: proposal, onReview: { planSheet = .review })
             }
             switch mode {
             case .month:
@@ -141,17 +142,12 @@ struct CalendarView: View {
                 Button { move(1) } label: { Label("Next", systemImage: "chevron.right") }
                     .keyboardShortcut(.rightArrow, modifiers: .command)
                 Button {
-                    planning = true
-                    Task {
-                        await model.plan()
-                        planning = false
-                    }
+                    planSheet = .plan
                 } label: {
                     Label("Plan", systemImage: "wand.and.stars")
                 }
-                .disabled(planning)
                 .keyboardShortcut("p", modifiers: [.command, .shift])
-                .help("Propose time blocks for open tasks")
+                .help("Plan time for your tasks over the next few days")
                 #if os(iOS)
                 Button { router.open(.newEvent()) } label: { Label("New Event", systemImage: "calendar.badge.plus") }
                 Button { router.open(.blockTime()) } label: { Label("Block Time", systemImage: "clock.badge") }
@@ -165,7 +161,7 @@ struct CalendarView: View {
             presenting: selectedProposal
         ) { block in
             Button("Book") { Task { await model.book([block]) } }
-            Button("Discard", role: .destructive) { model.discard(block) }
+            Button("Skip") { model.discard(block) }
         } message: { block in
             let names = (block.taskIds ?? []).compactMap { model.task(id: $0)?.title }
             let notes = [
@@ -178,6 +174,17 @@ struct CalendarView: View {
         .sheet(item: $selectedEvent) { event in
             EventDetailView(event: event)
         }
+        .sheet(item: $planSheet) { mode in
+            PlanSheet(choosesRange: mode == .plan)
+        }
+    }
+
+    enum PlanSheetMode: String, Identifiable {
+        /// From the Plan button: choose a range, then plan it.
+        case plan
+        /// Look over a proposal already on the calendar (from the bar).
+        case review
+        var id: String { rawValue }
     }
 
     #if os(macOS)
@@ -204,33 +211,24 @@ struct CalendarView: View {
 struct ProposalBar: View {
     @Environment(AppModel.self) private var model
     let proposal: ScheduleProposal
+    var onReview: () -> Void
 
     var body: some View {
-        HStack {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(proposal.blocks.count) proposed \(proposal.blocks.count == 1 ? "block" : "blocks")")
                     .font(.headline)
-                if let moves = proposal.release, !moves.isEmpty {
-                    Text("Moves \(moves.map { "“\($0.title)”" }.joined(separator: ", ")) to new times.")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-                ForEach(proposal.unscheduled.compactMap(\.reason) + (proposal.warnings ?? []), id: \.self) { note in
-                    Text(note).font(.caption).foregroundStyle(.secondary)
-                }
-                if !proposal.unscheduled.isEmpty {
-                    Text("Didn't fit: \(proposal.unscheduled.map(\.title).joined(separator: ", "))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else if proposal.release?.isEmpty ?? true {
-                    Text("Tap a dashed block to book or discard it.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text(proposal.release?.isEmpty == false
+                    ? "Moves \(proposal.release!.count) booked \(proposal.release!.count == 1 ? "block" : "blocks") to make room."
+                    : "Nothing is booked yet. Tap a dashed block, or review them all.")
+                    .font(.caption)
+                    .foregroundStyle(proposal.release?.isEmpty == false ? .orange : .secondary)
+                    .lineLimit(2)
             }
             Spacer()
-            Button("Discard All", role: .destructive) { model.discardProposal() }
-            Button("Book All") { Task { await model.book(proposal.blocks) } }
+            Button("Clear") { model.discardProposal() }
+                .help("Remove the suggestions. Your tasks stay as they are.")
+            Button("Review", action: onReview)
                 .buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, 16)
@@ -245,6 +243,8 @@ struct EventDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let event: CalEvent
     @State private var openTask: PlannerTask?
+    @State private var askDelete = false
+    @State private var removing = false
 
     var body: some View {
         let project = model.project(id: event.projectId)
@@ -272,21 +272,13 @@ struct EventDetailView: View {
                 if !event.notes.isEmpty {
                     Section("Notes") { Text(event.notes) }
                 }
-                if event.source == .local {
-                    Section {
-                        Button(event.isTaskBlock ? "Remove Block" : "Delete Event", role: .destructive) {
-                            Task {
-                                await model.removeBlock(event)
-                                dismiss()
-                            }
-                        }
-                    } footer: {
-                        #if os(macOS)
-                        Text("Drag it on the grid to move it, or drag its bottom edge to change the length.")
-                        #else
-                        Text("Press and hold it on the calendar, then drag to move it. Drag its bottom edge to change the length.")
-                        #endif
+                Section {
+                    Button(event.isTaskBlock ? "Remove Block" : "Delete Event", role: .destructive) {
+                        if event.repeats { askDelete = true } else { remove(.this) }
                     }
+                    .disabled(removing)
+                } footer: {
+                    Text(editFooter)
                 }
             }
             .formStyle(.grouped)
@@ -295,16 +287,45 @@ struct EventDetailView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .sheet(item: $openTask) { TaskDetailView(task: $0) }
+            .confirmationDialog("Delete “\(event.title)”?", isPresented: $askDelete, titleVisibility: .visible) {
+                Button("Delete This Event Only", role: .destructive) { remove(.this) }
+                Button("Delete All Future Events", role: .destructive) { remove(.future) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This event repeats.")
+            }
         }
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 360)
         #endif
     }
 
+    private func remove(_ span: DeviceEdit.Span) {
+        removing = true
+        Task {
+            await model.removeBlock(event, span: span)
+            removing = false
+            dismiss()
+        }
+    }
+
+    private var editFooter: String {
+        #if os(macOS)
+        let move = "Drag it on the grid to move it, or drag its bottom edge to change the length."
+        #else
+        let move = "Press and hold it on the calendar, then drag to move it. Drag its bottom edge to change the length."
+        #endif
+        guard event.isFromDevice else { return move }
+        let applied = model.isCalendarBridge
+            ? "Changes are made in your calendar on this device."
+            : "Changes are made in your calendar the next time your Mac syncs."
+        return event.allDay ? "Move all-day events in the Calendar app. \(applied)" : "\(move) \(applied)"
+    }
+
     private var source: String {
         switch event.source {
         case .local: event.isTaskBlock ? "Planner (task block)" : "Planner"
-        case .device: "Your calendars (read-only here)"
+        case .device: "Your calendars"
         case .google: "Google Calendar"
         }
     }
@@ -888,7 +909,7 @@ private struct DayColumn: View {
             let proj = eventProject(e)
             let tint: Color = e.isTaskBlock ? proj.tint : (proj?.color.color ?? (e.source == .device ? .gray : .purple))
             let checkable = e.isTaskBlock && e.source == .local
-            let movable = e.source == .local && !e.allDay
+            let movable = !e.allDay
             let past = e.endAt <= Date()
             let caption = [
                 e.isBatch ? "Quick block" : e.isTaskBlock ? proj?.label ?? "Task block" : nil,

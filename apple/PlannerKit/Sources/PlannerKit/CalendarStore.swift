@@ -30,6 +30,16 @@ public struct DeviceEvent: Hashable, Sendable {
     public var occurrenceID: String {
         isRecurring ? "\(identifier)@\(PlannerJSON.format(start))" : identifier
     }
+
+    /// The reverse of `occurrenceID`: the calendar's identifier, and the occurrence's start for a
+    /// repeating event. Identifiers can contain "@" themselves (Google's do), so only a trailing
+    /// date counts.
+    public static func parseOccurrenceID(_ id: String) -> (identifier: String, start: Date?) {
+        if let at = id.lastIndex(of: "@"), let start = PlannerJSON.parseDate(String(id[id.index(after: at)...])) {
+            return (String(id[..<at]), start)
+        }
+        return (id, nil)
+    }
 }
 
 public struct CalendarInfo: Identifiable, Hashable, Sendable {
@@ -49,12 +59,14 @@ public enum CalendarStoreError: Error, LocalizedError {
     case noAccess
     case noWritableSource
     case calendarMissing
+    case readOnlyCalendar(String)
 
     public var errorDescription: String? {
         switch self {
         case .noAccess: "Planner does not have access to your calendars."
         case .noWritableSource: "There is no calendar account Planner can add its calendar to."
         case .calendarMissing: "The Planner calendar is missing."
+        case .readOnlyCalendar(let name): "The \(name.isEmpty ? "calendar" : "“\(name)” calendar") can't be changed from this device."
         }
     }
 }
@@ -73,6 +85,9 @@ public protocol CalendarStore: AnyObject {
     /// Creates the event, or updates it when `identifier` names an existing one. Returns its identifier.
     func saveBlock(identifier: String?, title: String, notes: String, start: Date, end: Date, allDay: Bool, in calendarID: String) throws -> String
     func removeEvent(withIdentifier identifier: String) throws
+    /// Makes a change from Planner to one of the calendar's own events. An occurrence that is
+    /// no longer there (already moved or deleted) is left alone.
+    func apply(_ edit: DeviceEdit) throws
 }
 
 extension CalendarStore {
@@ -134,6 +149,28 @@ public final class InMemoryCalendarStore: CalendarStore {
 
     public func removeEvent(withIdentifier identifier: String) throws {
         items.removeAll { $0.identifier == identifier }
+    }
+
+    /// Calendars that refuse changes, as a shared or subscribed calendar would.
+    public var readOnlyCalendarIDs: Set<String> = []
+
+    public func apply(_ edit: DeviceEdit) throws {
+        let (identifier, occurrence) = DeviceEvent.parseOccurrenceID(edit.externalId)
+        let start = occurrence ?? edit.occurrenceStartAt
+        guard let index = items.firstIndex(where: { $0.identifier == identifier && abs($0.start.timeIntervalSince(start)) < 1 }) else { return }
+        if readOnlyCalendarIDs.contains(items[index].calendarID) { throw CalendarStoreError.readOnlyCalendar(items[index].calendarID) }
+        switch edit.kind {
+        case .delete:
+            if edit.span == .future {
+                items.removeAll { $0.identifier == identifier && $0.start >= start.addingTimeInterval(-1) }
+            } else {
+                items.remove(at: index)
+            }
+        case .move:
+            guard let newStart = edit.startAt, let newEnd = edit.endAt else { return }
+            items[index].start = newStart
+            items[index].end = newEnd
+        }
     }
 }
 
@@ -237,6 +274,33 @@ public final class EventKitCalendarStore: CalendarStore {
     public func removeEvent(withIdentifier identifier: String) throws {
         guard let event = eventStore.event(withIdentifier: identifier) else { return }
         try eventStore.remove(event, span: .thisEvent, commit: true)
+    }
+
+    public func apply(_ edit: DeviceEdit) throws {
+        let (identifier, occurrence) = DeviceEvent.parseOccurrenceID(edit.externalId)
+        let start = occurrence ?? edit.occurrenceStartAt
+        guard let event = occurrenceEvent(identifier: identifier, start: start) else { return }
+        guard event.calendar?.allowsContentModifications ?? false else {
+            throw CalendarStoreError.readOnlyCalendar(event.calendar?.title ?? "")
+        }
+        switch edit.kind {
+        case .delete:
+            try eventStore.remove(event, span: edit.span == .future ? .futureEvents : .thisEvent, commit: true)
+        case .move:
+            guard let newStart = edit.startAt, let newEnd = edit.endAt else { return }
+            event.startDate = newStart
+            event.endDate = newEnd
+            try eventStore.save(event, span: .thisEvent, commit: true)
+        }
+    }
+
+    /// The occurrence that starts at `start`. `event(withIdentifier:)` gives the first
+    /// occurrence of a repeating event, so look in a narrow window around the start instead.
+    private func occurrenceEvent(identifier: String, start: Date) -> EKEvent? {
+        let predicate = eventStore.predicateForEvents(withStart: start.addingTimeInterval(-60), end: start.addingTimeInterval(60), calendars: nil)
+        return eventStore.events(matching: predicate).first { event in
+            (event.eventIdentifier ?? event.calendarItemIdentifier) == identifier && abs(event.startDate.timeIntervalSince(start)) < 1
+        }
     }
 }
 

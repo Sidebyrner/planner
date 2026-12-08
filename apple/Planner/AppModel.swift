@@ -16,6 +16,7 @@ final class AppModel {
         static let calendarBridge = "isCalendarBridge"
         static let reminders = "remindersEnabled"
         static let deviceID = "deviceID"
+        static let planRange = "planRange"
     }
 
     /// This install, as the server knows it when it is the calendar bridge.
@@ -388,8 +389,10 @@ final class AppModel {
         await send(.deleteTask(id: task.id))
     }
 
-    func removeBlock(_ event: CalEvent) async {
-        await perform { try await $0.deleteEvent(id: event.id) }
+    /// Delete a block or event. For one from the device's calendars the server hands the
+    /// deletion to the calendar bridge; on the bridge itself, the sync `perform` runs makes it now.
+    func removeBlock(_ event: CalEvent, span: DeviceEdit.Span = .this) async {
+        await perform { try await $0.deleteEvent(id: event.id, span: span) }
     }
 
     /// Show a calendar event as free (other work can be booked over it), for this one or
@@ -410,33 +413,53 @@ final class AppModel {
     enum PlanScope: Equatable {
         case all
         case today
+        case through(Date)
         case tasks([String])
     }
 
+    /// How far ahead the Plan button plans.
+    enum PlanRange: String, CaseIterable, Identifiable {
+        case today, threeDays, week
+
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .today: "Today"
+            case .threeDays: "Next 3 Days"
+            case .week: "This Week"
+            }
+        }
+
+        /// The end of the range: midnight after today, after the third day, or after the seventh.
+        func until(from now: Date = Date(), calendar: Calendar = .current) -> Date {
+            let days = switch self { case .today: 1; case .threeDays: 3; case .week: 7 }
+            return calendar.date(byAdding: .day, value: days, to: calendar.startOfDay(for: now)) ?? now
+        }
+    }
+
+    /// The range the Plan sheet uses, kept between launches.
+    var planRange: PlanRange = PlanRange(rawValue: UserDefaults.standard.string(forKey: Keys.planRange) ?? "") ?? .threeDays {
+        didSet { UserDefaults.standard.set(planRange.rawValue, forKey: Keys.planRange) }
+    }
+
     /// The one way the app asks for a plan. Nothing is booked; errors show as an alert and
-    /// return nil. `.today` keeps only blocks that start before midnight.
+    /// return nil. `.today` and `.through` only plan up to their end.
     func requestPlan(_ scope: PlanScope) async -> ScheduleProposal? {
         guard let api = engine?.api else { return nil }
         do {
-            var proposal: ScheduleProposal
-            if case let .tasks(ids) = scope {
-                proposal = try await api.proposeSchedule(taskIds: ids)
-            } else {
-                proposal = try await api.proposeSchedule()
-            }
-            if scope == .today {
-                let end = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())) ?? Date()
-                let later = proposal.blocks.first { $0.startAt >= end }
-                proposal.blocks.removeAll { $0.startAt >= end }
-                if proposal.blocks.isEmpty, let later {
-                    actionError = "No free working time left today. The next slot Planner found is \(Format.relative(later.startAt))."
-                    return proposal
-                }
+            let proposal: ScheduleProposal = switch scope {
+            case .tasks(let ids): try await api.proposeSchedule(taskIds: ids)
+            case .today: try await api.proposeSchedule(until: PlanRange.today.until())
+            case .through(let until): try await api.proposeSchedule(until: until)
+            case .all: try await api.proposeSchedule()
             }
             if proposal.blocks.isEmpty {
-                actionError = proposal.unscheduled.isEmpty
-                    ? "Nothing to plan: every open task already has time booked."
-                    : "No free time left in the planning window for: \(proposal.unscheduled.map(\.title).joined(separator: ", "))."
+                actionError = switch scope {
+                case .today where proposal.unscheduled.isEmpty && (proposal.deferred ?? 0) > 0: "No free working time left today."
+                case _ where proposal.unscheduled.isEmpty && (proposal.deferred ?? 0) > 0: "No free working time left in this range."
+                case _ where proposal.unscheduled.isEmpty: "Nothing to plan: every open task already has time booked."
+                default: "No free time left in the planning window for: \(proposal.unscheduled.map(\.title).joined(separator: ", "))."
+                }
             }
             return proposal
         } catch {
@@ -445,8 +468,9 @@ final class AppModel {
         }
     }
 
-    func plan() async {
-        guard let proposal = await requestPlan(.all) else { return }
+    /// Plan `range` for the Plan sheet. Shows nothing on the calendar when nothing fits.
+    func plan(_ range: PlanRange) async {
+        guard let proposal = await requestPlan(.through(range.until())) else { return }
         self.proposal = proposal.blocks.isEmpty ? nil : proposal
     }
 
@@ -634,7 +658,7 @@ final class AppModel {
     /// back while the server saves), then saves. Puts it back if saving fails.
     @discardableResult
     func moveNow(_ event: CalEvent, to start: Date) -> Task<Void, Never> {
-        guard !event.isReadOnly else { return Task {} }
+        guard !(event.isFromDevice && event.allDay) else { return Task {} }
         let end = start.addingTimeInterval(event.endAt.timeIntervalSince(event.startAt))
         let undo = applyLocally(event.id) { $0.startAt = start; $0.endAt = end }
         return Task {
@@ -650,7 +674,7 @@ final class AppModel {
     /// Like `moveNow`, for the end time.
     @discardableResult
     func setEndNow(_ event: CalEvent, _ end: Date) -> Task<Void, Never> {
-        guard !event.isReadOnly else { return Task {} }
+        guard !(event.isFromDevice && event.allDay) else { return Task {} }
         let end = max(end, event.startAt.addingTimeInterval(15 * 60))
         let undo = applyLocally(event.id) { $0.endAt = end }
         return Task {

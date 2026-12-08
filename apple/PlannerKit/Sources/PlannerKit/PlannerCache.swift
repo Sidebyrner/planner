@@ -21,6 +21,10 @@ public struct PlannerCache: Sendable {
     public func loadLedger() -> BlockLedger { load("ledger.json") ?? BlockLedger() }
     public func saveLedger(_ ledger: BlockLedger) throws { try save(ledger, "ledger.json") }
 
+    /// Device edits made in the calendar (or not), to report on the next sync.
+    public func loadEditReport() -> DeviceEditReport { load("edit-report.json") ?? DeviceEditReport() }
+    public func saveEditReport(_ report: DeviceEditReport) throws { try save(report, "edit-report.json") }
+
     /// Changes made offline, oldest first, waiting to be sent.
     public func loadOutbox() -> [PendingChange] { load("outbox.json") ?? [] }
     public func saveOutbox(_ outbox: [PendingChange]) throws { try save(outbox, "outbox.json") }
