@@ -275,3 +275,7 @@ src/web/                React UI
 - Recurring events are shown as individual occurrences; editing one changes only that occurrence.
 - Drag and drop needs a mouse. On a phone, tap a block to change its time, and use **Plan my tasks** to schedule.
 - Capture is rule-based, not an LLM. Agents connected over MCP do their own language understanding and call the structured tools.
+
+## License
+
+[MIT](LICENSE)
