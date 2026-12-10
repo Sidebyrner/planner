@@ -17,7 +17,7 @@ final class PlannerAPITests: XCTestCase {
         XCTAssertEqual(state.tasks.first?.dueAt, date("2026-11-25T17:00:00Z"))
         XCTAssertNil(state.tasks.first?.completedAt)
         XCTAssertEqual(state.events.first?.source, .device)
-        XCTAssertEqual(state.events.first?.isReadOnly, true)
+        XCTAssertEqual(state.events.first?.isFromDevice, true)
         XCTAssertEqual(state.settings.workDays, [1, 2, 3, 4, 5])
         XCTAssertNil(state.google.lastSyncAt)
     }

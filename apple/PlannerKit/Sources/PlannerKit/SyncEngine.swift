@@ -6,7 +6,9 @@ import Foundation
 ///    scheduler plans around real events.
 /// 2. Report task blocks the user moved or deleted in the Planner calendar.
 /// 3. Make the Planner calendar match the blocks the server returns.
-/// 4. Fetch and cache the full state for the UI.
+/// 4. Make the changes the user made in Planner to the device's own events
+///    (`deviceEdits`), and report them on the next sync.
+/// 5. Fetch and cache the full state for the UI.
 ///
 /// Before all that, changes made while offline (the outbox) are sent in order.
 ///
@@ -44,6 +46,8 @@ public final class SyncEngine {
         public var blocksWritten = 0
         public var blocksRemoved = 0
         public var rejected: [DeviceSyncResult.Rejection] = []
+        /// Changes from Planner made in the calendar this sync.
+        public var editsApplied = 0
         /// Offline changes the server accepted this sync.
         public var changesSent = 0
         /// Offline changes the server refused (the task was deleted meanwhile, say), with why.
@@ -138,41 +142,54 @@ public final class SyncEngine {
         // Without calendar access, never send an empty mirror: it would wipe the
         // server's copy of this device's events.
         if options.isCalendarBridge, calendar.hasAccess, let plannerID = try calendar.plannerCalendarID(create: true) {
-            let start = now()
-            let from = start.addingTimeInterval(-Double(options.pastDays) * 86_400)
-            let to = start.addingTimeInterval(Double(options.futureDays) * 86_400)
+            // Edits made here go back to the server in the same call; a second round sends the
+            // calendar as it is after them, so Planner doesn't wait for the next sync to see it.
+            for _ in 0..<2 {
+                let start = now()
+                let from = start.addingTimeInterval(-Double(options.pastDays) * 86_400)
+                let to = start.addingTimeInterval(Double(options.futureDays) * 86_400)
 
-            let busyIDs = (options.busyCalendarIDs ?? Set(calendar.calendars().map(\.id))).subtracting([plannerID])
-            let mirrored = calendar.events(from: from, to: to, in: busyIDs)
-                .filter { $0.calendarID != plannerID && $0.end > $0.start }
-                .sorted { $0.start < $1.start }
-                .prefix(Self.maxEvents)
-                .map(MirroredEvent.init)
-            let changes = Array(blockChanges().prefix(Self.maxBlockChanges))
+                let busyIDs = (options.busyCalendarIDs ?? Set(calendar.calendars().map(\.id))).subtracting([plannerID])
+                let mirrored = calendar.events(from: from, to: to, in: busyIDs)
+                    .filter { $0.calendarID != plannerID && $0.end > $0.start }
+                    .sorted { $0.start < $1.start }
+                    .prefix(Self.maxEvents)
+                    .map(MirroredEvent.init)
+                let changes = Array(blockChanges().prefix(Self.maxBlockChanges))
+                let editReport = cache.loadEditReport()
 
-            let request = DeviceSyncRequest(
-                device: options.device,
-                takeOver: takeOverNextSync ? true : nil,
-                from: from, to: to, events: Array(mirrored), blockChanges: changes
-            )
-            let result: DeviceSyncResult
-            do {
-                result = try await api.syncDevice(request)
-                takeOverNextSync = false
-            } catch let PlannerAPIError.notBridge(code, message) {
-                // Not this device's job right now: still fetch the state below.
-                report.bridgeRefusal = BridgeRefusal(code: code, message: message)
-                return try await finish(report)
+                let request = DeviceSyncRequest(
+                    device: options.device,
+                    takeOver: takeOverNextSync ? true : nil,
+                    from: from, to: to, events: Array(mirrored), blockChanges: changes,
+                    appliedEdits: editReport.applied.isEmpty ? nil : editReport.applied,
+                    failedEdits: editReport.failed.isEmpty ? nil : editReport.failed
+                )
+                let result: DeviceSyncResult
+                do {
+                    result = try await api.syncDevice(request)
+                    takeOverNextSync = false
+                } catch let PlannerAPIError.notBridge(code, message) {
+                    // Not this device's job right now: still fetch the state below.
+                    report.bridgeRefusal = BridgeRefusal(code: code, message: message)
+                    return try await finish(report)
+                }
+                if !editReport.isEmpty { try cache.saveEditReport(DeviceEditReport()) }
+                report.calendarSynced = true
+                report.uploaded = mirrored.count
+                report.blockChangesSent += changes.count
+                report.rejected += result.rejected
+
+                let (written, removed) = try applyBlocks(result.blocks, plannerID: plannerID, from: from, to: to)
+                report.blocksWritten += written
+                report.blocksRemoved += removed
+                try cache.saveLedger(ledger)
+
+                let edits = result.deviceEdits ?? []
+                if edits.isEmpty { break }
+                try cache.saveEditReport(applyEdits(edits))
+                report.editsApplied += edits.count
             }
-            report.calendarSynced = true
-            report.uploaded = mirrored.count
-            report.blockChangesSent = changes.count
-            report.rejected = result.rejected
-
-            let (written, removed) = try applyBlocks(result.blocks, plannerID: plannerID, from: from, to: to)
-            report.blocksWritten = written
-            report.blocksRemoved = removed
-            try cache.saveLedger(ledger)
         }
         return try await finish(report)
     }
@@ -182,6 +199,20 @@ public final class SyncEngine {
         let state = try await api.state()
         try? cache.saveState(state)
         report.state = state
+        return report
+    }
+
+    /// Makes Planner's changes to the device's own events in the calendar, noting which worked.
+    func applyEdits(_ edits: [DeviceEdit]) -> DeviceEditReport {
+        var report = DeviceEditReport()
+        for edit in edits {
+            do {
+                try calendar.apply(edit)
+                report.applied.append(edit.id)
+            } catch {
+                report.failed.append(.init(id: edit.id, reason: error.localizedDescription))
+            }
+        }
         return report
     }
 

@@ -336,3 +336,24 @@ describe('holding areas', () => {
     expect(r.unscheduled).toEqual([]);
   });
 });
+
+describe('planning up to a date', () => {
+  const endOfToday = new Date('2026-11-24T05:00:00Z'); // midnight in New York
+
+  it('only proposes blocks before it, and leaves work not due by then for later', () => {
+    const dueToday = task({ title: 'due today', estimateMin: 900, dueAt: '2026-11-23T22:00:00Z' });
+    const someday = task({ title: 'no date', estimateMin: 120 });
+    const dueFriday = task({ title: 'due friday', estimateMin: 120, dueAt: '2026-11-27T22:00:00Z' });
+    const plan = proposeSchedule({ tasks: [dueToday, someday, dueFriday], events: [], settings, now, until: endOfToday });
+
+    expect(plan.blocks.length).toBeGreaterThan(0);
+    expect(plan.blocks.every((b) => Date.parse(b.endAt) <= endOfToday.getTime())).toBe(true);
+    // The day fills with what's due today; what's left of it is listed, the rest waits.
+    expect(plan.unscheduled.map((u) => u.title)).toEqual(['due today']);
+    expect(plan.deferred).toBe(2);
+
+    const full = proposeSchedule({ tasks: [dueToday, someday, dueFriday], events: [], settings, now });
+    expect(full.deferred).toBeUndefined();
+    expect(full.blocks.some((b) => Date.parse(b.startAt) >= endOfToday.getTime())).toBe(true);
+  });
+});

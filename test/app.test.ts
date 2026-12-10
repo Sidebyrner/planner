@@ -612,7 +612,7 @@ describe('device sync (iOS and macOS apps)', () => {
     return planner;
   }
 
-  it('mirrors device events, updates and removes them, and keeps them read-only', async () => {
+  it('mirrors device events, updates and removes them, and refuses title changes', async () => {
     const planner = await startWithDevice();
     const dentist = { externalId: 'ek-1', title: 'Dentist', startAt: inDays(1, 15), endAt: inDays(1, 16) };
     let r = await sync({ events: [dentist, { externalId: 'ek-2', title: 'Gym', startAt: inDays(2, 7), endAt: inDays(2, 8) }] });
@@ -627,8 +627,74 @@ describe('device sync (iOS and macOS apps)', () => {
     expect(mirrored).toHaveLength(1);
     expect(mirrored[0]).toMatchObject({ title: 'Dentist', startAt: inDays(1, 17), externalId: 'ek-1' });
 
-    // Planner refuses to edit what the device owns.
-    await expect(planner.updateEvent(mirrored[0].id, { title: 'x' })).rejects.toThrow(/Change it there/);
+    // Only the time goes back to the calendar; a title change is refused, not lost.
+    await expect(planner.updateEvent(mirrored[0].id, { title: 'x' })).rejects.toThrow(/Change the rest in the Calendar app/);
+  });
+
+  it('moves and deletes device events in Planner, and hands the change to the bridge until it reports back', async () => {
+    const planner = await startWithDevice();
+    const dentist = { externalId: 'ek-1', title: 'Dentist', startAt: inDays(1, 15), endAt: inDays(1, 16) };
+    const gym = { externalId: 'ek-2', title: 'Gym', startAt: inDays(2, 7), endAt: inDays(2, 8) };
+    await sync({ events: [dentist, gym] });
+    const find = (title: string) => planner.listEvents().find((e) => e.source === 'device' && e.title === title);
+
+    await planner.updateEvent(find('Dentist')!.id, { startAt: inDays(1, 18), endAt: inDays(1, 19) });
+    await planner.deleteEvent(find('Gym')!.id);
+    expect(find('Dentist')).toMatchObject({ startAt: inDays(1, 18) });
+    expect(find('Gym')).toBeUndefined();
+
+    // The bridge hasn't made the changes yet: its mirror still has the old times and the deleted event.
+    let r = await sync({ events: [dentist, gym] });
+    expect(find('Dentist')).toMatchObject({ startAt: inDays(1, 18) });
+    expect(find('Gym')).toBeUndefined();
+    const edits = r.body.deviceEdits as any[];
+    expect(edits.map((e) => [e.kind, e.externalId, e.span])).toEqual([['move', 'ek-1', 'this'], ['delete', 'ek-2', 'this']]);
+    expect(edits[0]).toMatchObject({ occurrenceStartAt: dentist.startAt, startAt: inDays(1, 18), endAt: inDays(1, 19) });
+
+    // It made the move but couldn't delete Gym: the edits clear and Gym comes back with a reason.
+    r = await sync({
+      events: [{ ...dentist, startAt: inDays(1, 18), endAt: inDays(1, 19) }, gym],
+      appliedEdits: [edits[0].id],
+      failedEdits: [{ id: edits[1].id, reason: 'The calendar is read-only.' }],
+    });
+    expect(r.body.deviceEdits).toEqual([]);
+    expect(r.body.rejected).toEqual([{ id: edits[1].id, reason: 'Couldn\'t delete "Gym" in your calendar: The calendar is read-only.' }]);
+    expect(find('Gym')).toBeDefined();
+    expect(find('Dentist')).toMatchObject({ startAt: inDays(1, 18) });
+    expect(planner.calendarSources().device.pendingEdits).toBe(0);
+  });
+
+  it('deletes the rest of a repeating device event from one occurrence on', async () => {
+    const planner = await startWithDevice();
+    const mow = (day: number) => ({ externalId: `ek-mow@${inDays(day, 18)}`, title: 'Mow Lawn', startAt: inDays(day, 18), endAt: inDays(day, 19) });
+    const all = [mow(1), mow(8), mow(15), mow(22)];
+    await sync({ events: all });
+    const mows = () => planner.listEvents().filter((e) => e.title === 'Mow Lawn').map((e) => e.startAt);
+    const second = planner.listEvents().find((e) => e.externalId === mow(8).externalId)!;
+
+    await planner.deleteEvent(second.id, { span: 'future' });
+    expect(mows()).toEqual([inDays(1, 18)]);
+    const r = await sync({ events: all });
+    expect(mows()).toEqual([inDays(1, 18)]);
+    expect(r.body.deviceEdits).toMatchObject([{ kind: 'delete', span: 'future', externalId: mow(8).externalId, occurrenceStartAt: inDays(8, 18) }]);
+
+    // Over the API too, with the span in the query.
+    await api('POST', '/api/login', { password: 'pw' });
+    const first = planner.listEvents().find((e) => e.externalId === mow(1).externalId)!;
+    expect((await api('DELETE', `/api/events/${first.id}?span=future`)).status).toBeLessThan(300);
+    expect(mows()).toEqual([]);
+  });
+
+  it('keeps device event edits to the time, and not for all-day events', async () => {
+    const planner = await startWithDevice();
+    await sync({ events: [{ externalId: 'ek-hol', title: 'Holiday', startAt: inDays(3, 0), endAt: inDays(4, 0), allDay: true }] });
+    const hol = planner.listEvents().find((e) => e.title === 'Holiday')!;
+    await expect(planner.updateEvent(hol.id, { startAt: inDays(5, 0), endAt: inDays(6, 0) })).rejects.toThrow(/All-day events/);
+    // Sending back unchanged fields with the move is fine (the web dialog does).
+    await sync({ events: [{ externalId: 'ek-3', title: 'Call', startAt: inDays(1, 9), endAt: inDays(1, 10) }] });
+    const call = planner.listEvents().find((e) => e.title === 'Call')!;
+    await planner.updateEvent(call.id, { title: 'Call', notes: '', allDay: false, startAt: inDays(1, 11), endAt: inDays(1, 12) });
+    expect(planner.pendingDeviceEdits()).toHaveLength(1);
   });
 
   it('shows device events as free from the calendar, one at a time or by series, and keeps the flag across syncs', async () => {

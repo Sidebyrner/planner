@@ -96,7 +96,7 @@ extension AppModel {
 
     /// Make the block you're in run longer.
     func extend(_ block: CalEvent, minutes: Int) async {
-        guard !block.isReadOnly else { return }
+        guard !(block.isFromDevice && block.allDay) else { return }
         await perform { _ = try await $0.updateEvent(id: block.id, EventPatch(endAt: block.endAt.addingTimeInterval(Double(minutes) * 60))) }
     }
 

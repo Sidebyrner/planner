@@ -404,12 +404,15 @@ public struct CalEvent: Codable, Identifiable, Hashable, Sendable {
 
     /// A block reserved for one task, or a Quick block for several.
     public var isTaskBlock: Bool { taskId != nil || !taskIds.isEmpty }
-    /// One occurrence of a repeating calendar event (device ids carry "@<start>").
-    public var repeats: Bool { source == .device && (externalId?.contains("@") ?? false) }
+    /// One occurrence of a repeating calendar event (device ids end in "@<start>"; a Google
+    /// identifier has an "@" of its own, so only a trailing date counts).
+    public var repeats: Bool { source == .device && externalId.map { DeviceEvent.parseOccurrenceID($0).start != nil } ?? false }
     /// Other work can be booked over it (Planner's own blocks always count as busy).
     public var showsFree: Bool { !isTaskBlock && (free || calendarFree) }
     public var isBatch: Bool { !taskIds.isEmpty }
-    public var isReadOnly: Bool { source == .device }
+    /// From the device's calendars: only its time can change in Planner, and the change is
+    /// made in the calendar by the bridge on its next sync.
+    public var isFromDevice: Bool { source == .device }
     /// Every task this block is for.
     public var allTaskIds: [String] { taskId.map { [$0] } ?? taskIds }
 
@@ -577,6 +580,8 @@ public struct ScheduleProposal: Codable, Hashable, Sendable {
     public var unscheduled: [Unscheduled]
     /// Days over the daily limit and the like.
     public var warnings: [String]? = nil
+    /// Planning up to a date: tasks left for later because they didn't fit and aren't due by then.
+    public var deferred: Int? = nil
     /// Blocks to remove first when booking (they get new times in `blocks`).
     public var release: [Move]? = nil
 }
@@ -1089,6 +1094,51 @@ public struct DeviceIdentity: Codable, Hashable, Sendable {
     }
 }
 
+/// A change made in Planner to one of the device's own events, for the bridge to make in the
+/// calendar. `occurrenceStartAt` is where the calendar has the occurrence, to find it by.
+public struct DeviceEdit: Codable, Hashable, Sendable, Identifiable {
+    public enum Kind: String, Codable, Sendable { case move, delete }
+    public enum Span: String, Codable, Sendable { case this, future }
+
+    public var id: String
+    public var externalId: String
+    public var title: String
+    public var kind: Kind
+    public var span: Span
+    public var occurrenceStartAt: Date
+    public var startAt: Date?
+    public var endAt: Date?
+
+    public init(id: String, externalId: String, title: String, kind: Kind, span: Span = .this, occurrenceStartAt: Date, startAt: Date? = nil, endAt: Date? = nil) {
+        self.id = id
+        self.externalId = externalId
+        self.title = title
+        self.kind = kind
+        self.span = span
+        self.occurrenceStartAt = occurrenceStartAt
+        self.startAt = startAt
+        self.endAt = endAt
+    }
+}
+
+/// What the bridge made of the device edits it was handed, sent with the next sync.
+public struct DeviceEditReport: Codable, Hashable, Sendable {
+    public struct Failure: Codable, Hashable, Sendable {
+        public var id: String
+        public var reason: String
+    }
+
+    public var applied: [String] = []
+    public var failed: [Failure] = []
+
+    public init(applied: [String] = [], failed: [Failure] = []) {
+        self.applied = applied
+        self.failed = failed
+    }
+
+    public var isEmpty: Bool { applied.isEmpty && failed.isEmpty }
+}
+
 public struct DeviceSyncRequest: Encodable, Hashable, Sendable {
     public var device: DeviceIdentity?
     /// Replace whichever device was the bridge.
@@ -1097,6 +1147,9 @@ public struct DeviceSyncRequest: Encodable, Hashable, Sendable {
     public var to: Date
     public var events: [MirroredEvent]
     public var blockChanges: [BlockChange]
+    /// Device edits from an earlier sync that were made in the calendar, and ones that couldn't be.
+    public var appliedEdits: [String]? = nil
+    public var failedEdits: [DeviceEditReport.Failure]? = nil
 }
 
 public struct DeviceSyncResult: Decodable, Hashable, Sendable {
@@ -1110,4 +1163,6 @@ public struct DeviceSyncResult: Decodable, Hashable, Sendable {
     /// Task blocks in the window as the server now has them.
     public var blocks: [CalEvent]
     public var rejected: [Rejection]
+    /// Changes made in Planner to this device's events, to make in the calendar. Older servers leave it out.
+    public var deviceEdits: [DeviceEdit]?
 }

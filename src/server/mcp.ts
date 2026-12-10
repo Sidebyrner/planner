@@ -773,7 +773,8 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
     'update_event',
     {
       title: 'Update event',
-      description: 'Move, resize or rename an event or task block.',
+      description:
+        'Move, resize or rename an event or task block. Events from the device\'s calendars (source "device") can only be moved or resized; the change is made in the user\'s Apple Calendar on the next sync from their Mac.',
       inputSchema: {
         id: z.string(),
         title: z.string().min(1).optional(),
@@ -790,12 +791,13 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
     'delete_event',
     {
       title: 'Delete event',
-      description: 'Remove an event or task block from the calendar (and from Google Calendar when connected). The task itself stays.',
-      inputSchema: { id: z.string() },
+      description:
+        'Remove an event or task block from the calendar (and from Google Calendar when connected). The task itself stays. For an event from the device\'s calendars (source "device"), the deletion is made in the user\'s Apple Calendar on the next sync from their Mac; span "future" also deletes every later occurrence of a repeating one.',
+      inputSchema: { id: z.string(), span: z.enum(['this', 'future']).optional() },
       annotations: { destructiveHint: true },
     },
-    tool(async ({ id }) => {
-      await planner.deleteEvent(id);
+    tool(async ({ id, span }) => {
+      await planner.deleteEvent(id, { span });
       return { deleted: id };
     }),
   );
@@ -821,12 +823,17 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
       description:
         'Preview time blocks for open tasks that are not fully scheduled: earliest due first, then priority, fitted into free ' +
         'working hours. Nothing is saved. Blocks marked late end after the task is due; unscheduled lists what did not fit.',
-      inputSchema: { taskIds: z.array(z.string()).optional().describe('Limit to these tasks. Default: all open tasks.') },
+      inputSchema: {
+        taskIds: z.array(z.string()).optional().describe('Limit to these tasks. Default: all open tasks.'),
+        until: when
+          .optional()
+          .describe('Plan only up to this time, e.g. the end of today or this week. What doesn\'t fit and isn\'t due by then is counted in deferred.'),
+      },
       annotations: { readOnlyHint: true },
     },
-    tool(async (args) => {
+    tool(async ({ taskIds, until }) => {
       await planner.syncIfStale().catch(() => {});
-      return planner.propose(args);
+      return planner.propose({ taskIds, until: until ? new Date(until) : undefined });
     }),
   );
 

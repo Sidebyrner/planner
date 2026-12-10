@@ -249,4 +249,67 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertEqual(body["takeOver"] as? Bool, true)
         XCTAssertFalse(engine.takeOverNextSync)
     }
+
+    // MARK: Edits made in Planner to the device's own events
+
+    func testMakesPlannerEditsInTheCalendarAndReportsThemNextSync() async throws {
+        calendar.items = [
+            DeviceEvent(identifier: "cal:mow@google.com", calendarID: "home", title: "Mow Lawn", start: date("2026-11-24T23:45:00Z"), end: date("2026-11-25T00:30:00Z"), isRecurring: true),
+            DeviceEvent(identifier: "cal:mow@google.com", calendarID: "home", title: "Mow Lawn", start: date("2026-12-01T23:45:00Z"), end: date("2026-12-02T00:30:00Z"), isRecurring: true),
+            DeviceEvent(identifier: "cal:mow@google.com", calendarID: "home", title: "Mow Lawn", start: date("2026-12-08T23:45:00Z"), end: date("2026-12-09T00:30:00Z"), isRecurring: true),
+            DeviceEvent(identifier: "dentist", calendarID: "work", title: "Dentist", start: date("2026-11-25T15:00:00Z"), end: date("2026-11-25T16:00:00Z")),
+            DeviceEvent(identifier: "shared", calendarID: "team", title: "Team lunch", start: date("2026-11-26T12:00:00Z"), end: date("2026-11-26T13:00:00Z")),
+        ]
+        calendar.readOnlyCalendarIDs = ["team"]
+        let edits = """
+        [{"id":"d1","externalId":"cal:mow@google.com@2026-12-01T23:45:00.000Z","title":"Mow Lawn","kind":"delete","span":"future","occurrenceStartAt":"2026-12-01T23:45:00.000Z"},
+         {"id":"d2","externalId":"dentist","title":"Dentist","kind":"move","span":"this","occurrenceStartAt":"2026-11-25T15:00:00.000Z","startAt":"2026-11-25T17:00:00.000Z","endAt":"2026-11-25T18:00:00.000Z"},
+         {"id":"d3","externalId":"shared","title":"Team lunch","kind":"delete","span":"this","occurrenceStartAt":"2026-11-26T12:00:00.000Z"}]
+        """
+        var round = 0
+        stub.on("PUT", "/api/device/events") { _ in
+            round += 1
+            // The server hands the edits over once; after the report it has none left.
+            return (200, #"{"upserted":0,"removed":0,"blocks":[],"rejected":[],"deviceEdits":\#(round == 1 ? edits : "[]")}"#)
+        }
+
+        let report = try await makeEngine().sync()
+
+        XCTAssertEqual(calendar.items.filter { $0.title == "Mow Lawn" }.map(\.start), [date("2026-11-24T23:45:00Z")])
+        XCTAssertEqual(calendar.items.first { $0.identifier == "dentist" }?.start, date("2026-11-25T17:00:00Z"))
+        XCTAssertNotNil(calendar.items.first { $0.identifier == "shared" })
+        XCTAssertEqual(report.editsApplied, 3)
+
+        // The second round reported back and sent the calendar as it now is.
+        XCTAssertEqual(round, 2)
+        let body = try stub.lastBody("PUT", "/api/device/events")
+        XCTAssertEqual(body["appliedEdits"] as? [String], ["d1", "d2"])
+        let failed = body["failedEdits"] as! [[String: Any]]
+        XCTAssertEqual(failed.map { $0["id"] as! String }, ["d3"])
+        XCTAssertEqual(failed.first?["reason"] as? String, "The “team” calendar can't be changed from this device.")
+        let sent = (body["events"] as! [[String: Any]]).map { $0["externalId"] as! String }
+        XCTAssertFalse(sent.contains("cal:mow@google.com@2026-12-01T23:45:00.000Z"))
+        XCTAssertEqual(PlannerCache(directory: cacheDir).loadEditReport(), DeviceEditReport())
+    }
+
+    func testAReportThatCouldNotBeSentWaitsForTheNextSync() async throws {
+        calendar.items = [DeviceEvent(identifier: "dentist", calendarID: "work", title: "Dentist", start: date("2026-11-25T15:00:00Z"), end: date("2026-11-25T16:00:00Z"))]
+        try PlannerCache(directory: cacheDir).saveEditReport(DeviceEditReport(applied: ["d9"]))
+        stub.on("PUT", "/api/device/events") { _ in (500, #"{"error":"down"}"#) }
+        _ = try? await makeEngine().sync()
+        XCTAssertEqual(PlannerCache(directory: cacheDir).loadEditReport().applied, ["d9"])
+
+        serverReturns([])
+        try await makeEngine().sync()
+        XCTAssertEqual(try stub.lastBody("PUT", "/api/device/events")["appliedEdits"] as? [String], ["d9"])
+        XCTAssertTrue(PlannerCache(directory: cacheDir).loadEditReport().isEmpty)
+    }
+
+    func testParsesOccurrenceIDsWithAtSignsInTheIdentifier() {
+        let (id, start) = DeviceEvent.parseOccurrenceID("cal:abc@google.com@2026-12-08T23:45:00.000Z")
+        XCTAssertEqual(id, "cal:abc@google.com")
+        XCTAssertEqual(start, date("2026-12-08T23:45:00Z"))
+        XCTAssertEqual(DeviceEvent.parseOccurrenceID("cal:abc@google.com").identifier, "cal:abc@google.com")
+        XCTAssertNil(DeviceEvent.parseOccurrenceID("cal:abc@google.com").start)
+    }
 }

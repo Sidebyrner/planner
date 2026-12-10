@@ -44,7 +44,8 @@ export function App() {
   const [anchor, setAnchor] = useState(() => startOfDay(new Date()));
   const [pane, setPane] = useState<'calendar' | 'tasks'>('calendar');
   const [litTaskId, setLitTaskId] = useState<string | null>(null);
-  const [proposal, setProposal] = useState<ScheduleProposal | null>(null);
+  // range: the days ahead Plan used, for its picker; other proposals (make room, today) have none.
+  const [proposal, setProposal] = useState<(ScheduleProposal & { range?: number }) | null>(null);
   const [taskOpen, setTaskOpen] = useState<Task | null>(null);
   const [eventOpen, setEventOpen] = useState<EventDraft | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -135,20 +136,27 @@ export function App() {
     setPane('calendar');
   };
 
-  const plan = () =>
+  /** How far ahead Plan plans: days from the start of today (1 = today). Kept in this browser. */
+  const [planDays, setPlanDays] = useState(() => Number(localStorage.getItem('planDays')) || 3);
+  const plan = (days = planDays) =>
     act(async () => {
-      const p = await api<ScheduleProposal>('POST', '/schedule/propose');
+      setPlanDays(days);
+      localStorage.setItem('planDays', String(days));
+      const until = addDays(startOfDay(new Date()), days).toISOString();
+      const p = await api<ScheduleProposal>('POST', '/schedule/propose', { until });
       if (!p.blocks.length) {
         setProposal(null);
         setNotice({
           text: p.unscheduled.length
-            ? `No free working time in the next ${state!.settings.horizonDays} days for ${p.unscheduled.length} task${p.unscheduled.length > 1 ? 's' : ''}. Free up time or widen your working hours in Settings.`
-            : 'Every open task already has time on the calendar.',
+            ? `No free working time ${days === 1 ? 'left today' : `in the next ${days} days`} for ${p.unscheduled.length} task${p.unscheduled.length > 1 ? 's' : ''} due by then. Free up time or widen your working hours in Settings.`
+            : p.deferred
+              ? `No free working time ${days === 1 ? 'left today' : `in the next ${days} days`}.`
+              : 'Every open task already has time on the calendar.',
           bad: p.unscheduled.length > 0,
         });
         return;
       }
-      setProposal(p);
+      setProposal({ ...p, range: days });
       show(p.blocks[0].startAt);
     });
 
@@ -225,7 +233,7 @@ export function App() {
           onShow={show}
           onError={fail}
         />
-        <button className="btn btn-plan" onClick={plan} disabled={busy}>
+        <button className="btn btn-plan" onClick={() => plan()} disabled={busy}>
           Plan my tasks
         </button>
         <button className="btn" onClick={() => setProjectsOpen(true)}>
@@ -267,9 +275,18 @@ export function App() {
             {proposal.release?.length ? ` Moves ${proposal.release.map((r) => `“${r.title}”`).join(', ')} to new times.` : ''}
             {proposal.unscheduled.filter((u) => u.reason).map((u) => ` ${u.reason}`).join('')}
             {proposal.warnings?.map((w) => ` ${w}`).join('')}
+            {proposal.deferred ? ` ${proposal.deferred} more task${proposal.deferred > 1 ? 's aren\'t' : ' isn\'t'} due yet and can wait.` : ''}
+            {' '}Nothing is booked until you book it.
           </p>
-          <button className="btn" onClick={() => setProposal(null)}>
-            Discard
+          {proposal.range !== undefined && (
+            <select aria-label="Plan ahead" value={proposal.range} disabled={busy} onChange={(e) => plan(Number(e.target.value))}>
+              <option value={1}>Today</option>
+              <option value={3}>Next 3 days</option>
+              <option value={7}>This week</option>
+            </select>
+          )}
+          <button className="btn" onClick={() => setProposal(null)} title="Remove the suggestions. Your tasks stay as they are.">
+            Cancel
           </button>
           <button className="btn btn-primary" onClick={book} disabled={busy}>
             Book these blocks
@@ -428,8 +445,8 @@ export function App() {
             await actStrict(() => (eventOpen.id ? api('PATCH', `/events/${eventOpen.id}`, eventOpen.allDay ? { title: patch.title, notes: patch.notes } : patch) : api('POST', '/events', patch)));
             setEventOpen(null);
           }}
-          onDelete={async () => {
-            await actStrict(() => api('DELETE', `/events/${eventOpen.id}`));
+          onDelete={async (span) => {
+            await actStrict(() => api('DELETE', `/events/${eventOpen.id}${span === 'future' ? '?span=future' : ''}`));
             setEventOpen(null);
           }}
           onMark={async (outcome) => {

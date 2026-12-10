@@ -295,10 +295,17 @@ export function proposeSchedule(input: {
   taskIds?: string[];
   /** Group short tasks of the same project. Default true. */
   batch?: boolean;
+  /**
+   * Plan only up to here (sooner than the horizon): "plan the next 3 days". What doesn't fit
+   * and isn't due by then is left for later, counted in `deferred`, not listed as unscheduled.
+   */
+  until?: Date;
 }): ScheduleProposal {
   const { settings, events } = input;
   const now = (input.now ?? new Date()).getTime();
-  const horizon = now + settings.horizonDays * 24 * 60 * MIN;
+  const fullHorizon = now + settings.horizonDays * 24 * 60 * MIN;
+  const until = input.until ? Math.max(now, input.until.getTime()) : null;
+  const horizon = until === null ? fullHorizon : Math.min(fullHorizon, until);
   const maxBlock = Math.max(MIN_BLOCK_MIN, settings.maxBlockMin);
   const projects = new Map((input.projects ?? []).map((p) => [p.id, p]));
 
@@ -535,6 +542,15 @@ export function proposeSchedule(input: {
   blocks.sort((a, b) => a.startAt.localeCompare(b.startAt));
   if (cap && unscheduled.some((u) => !u.reason)) {
     warnings.push(`Some work didn't fit because of your ${fmtHours(cap)} daily limit. Raise it in Settings, or plan further ahead.`);
+  }
+  if (until !== null) {
+    const dueInRange = (id: string) => {
+      const due = taskById.get(id)?.dueAt;
+      return !!due && Date.parse(due) <= until;
+    };
+    const kept = unscheduled.filter((u) => dueInRange(u.taskId));
+    const deferred = new Set(unscheduled.filter((u) => !dueInRange(u.taskId)).map((u) => u.taskId)).size;
+    return { blocks, unscheduled: kept, ...(deferred ? { deferred } : {}), ...(warnings.length ? { warnings } : {}) };
   }
   return { blocks, unscheduled, ...(warnings.length ? { warnings } : {}) };
 }

@@ -44,6 +44,32 @@ export function seriesKey(e: Pick<CalEvent, 'id' | 'source' | 'externalId'>): st
   return e.externalId ?? e.id;
 }
 
+/** The start a device occurrence id carries ("<identifier>@<start>"), or null for a one-off event. */
+export function occurrenceStart(externalId: string): string | null {
+  const m = /@(\d{4}-\d\d-\d\dT[\d:.]+Z)$/.exec(externalId);
+  return m ? m[1] : null;
+}
+
+/**
+ * A change made in Planner to an event from the device's calendars. The server applies it to
+ * its copy at once and hands it to the calendar bridge, which makes it in Apple Calendar (and
+ * so in Google or iCloud) on its next sync.
+ *  span 'future': this occurrence and every later one in the series (deletes only).
+ */
+export interface DeviceEdit {
+  id: string;
+  externalId: string;
+  title: string;
+  kind: 'move' | 'delete';
+  span: 'this' | 'future';
+  /** The occurrence's start in the calendar when the edit was made: how the bridge finds it. */
+  occurrenceStartAt: string;
+  /** The new times, for a move. */
+  startAt?: string;
+  endAt?: string;
+  createdAt: string;
+}
+
 /** A pointer to what a task or project depends on: an email thread, a doc, a contract. */
 export interface Link {
   label: string;
@@ -287,6 +313,8 @@ export interface ScheduleProposal {
   unscheduled: { taskId: string; title: string; remainingMin: number; reason?: string }[];
   /** Days booked past dailyCapMin, or other things worth knowing about the plan. */
   warnings?: string[];
+  /** Planning up to a date: open tasks left for later because they didn't fit and aren't due by then. */
+  deferred?: number;
   /** Booked blocks to give up so the new ones fit (make room). Applying removes them first. */
   release?: BlockMove[];
 }

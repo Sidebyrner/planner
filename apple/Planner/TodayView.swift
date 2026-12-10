@@ -264,13 +264,15 @@ private struct EventActions: View {
     let event: CalEvent
 
     var body: some View {
-        if event.source == .local {
-            if event.isTaskBlock {
-                Button { Task { await model.mark(event, .done, finish: true) } } label: { Label("Done", systemImage: "checkmark") }
-            }
+        if event.isTaskBlock && event.source == .local {
+            Button { Task { await model.mark(event, .done, finish: true) } } label: { Label("Done", systemImage: "checkmark") }
+        }
+        if !event.allDay {
             Button { Task { await model.push(event, minutes: 15) } } label: { Label("Push 15 min", systemImage: "clock.arrow.circlepath") }
             Button { Task { await model.moveToTomorrow(event) } } label: { Label("Move to Tomorrow", systemImage: "arrow.right.to.line") }
-            Button(role: .destructive) { Task { await model.removeBlock(event) } } label: { Label("Remove", systemImage: "trash") }
+        }
+        Button(role: .destructive) { Task { await model.removeBlock(event) } } label: {
+            Label(event.isTaskBlock ? "Remove" : event.repeats ? "Delete This Event" : "Delete", systemImage: "trash")
         }
     }
 }

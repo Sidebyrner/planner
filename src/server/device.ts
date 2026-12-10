@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Conflict, UserError } from './errors.js';
-import type { CalEvent } from '../shared/types.js';
+import { occurrenceStart, seriesKey, type CalEvent, type DeviceEdit } from '../shared/types.js';
 import { NotFound, type Planner } from './planner.js';
 import { iso } from './store.js';
 
@@ -16,9 +16,13 @@ const when = z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Not a valid
  *   user moved or deleted in Apple Calendar since the last sync. The app knows
  *   because it remembers which ones it wrote.
  *
+ * appliedEdits / failedEdits: the bridge's report on `deviceEdits` it was handed
+ *   by an earlier sync.
+ *
  * The response lists the Planner events in the window as the server now has
  * them (`blocks`, named for task blocks, which came first); the app makes the
- * Planner calendar match it.
+ * Planner calendar match it. `deviceEdits` are changes made in Planner to the
+ * device's own events, for the app to make in Apple Calendar and report back.
  */
 export const DeviceSync = z.object({
   /** Which device is sending. Older apps leave it out and are not checked. */
@@ -51,6 +55,8 @@ export const DeviceSync = z.object({
     )
     .max(1000)
     .optional(),
+  appliedEdits: z.array(z.string().max(100)).max(1000).optional(),
+  failedEdits: z.array(z.object({ id: z.string().max(100), reason: z.string().max(500) })).max(1000).optional(),
 });
 
 export type DeviceSyncInput = z.infer<typeof DeviceSync>;
@@ -60,8 +66,28 @@ export interface DeviceSyncResult {
   removed: number;
   /** Events created in Planner, task blocks and plain events alike. */
   blocks: CalEvent[];
-  /** Block changes that could not be applied, with the reason. */
+  /** Block changes that could not be applied, and device edits the app couldn't make, with the reason. */
   rejected: { id: string; reason: string }[];
+  /** Changes made in Planner to device events, for the app to make in Apple Calendar. */
+  deviceEdits: DeviceEdit[];
+}
+
+/**
+ * What a pending edit means for an event the device still sends: leave it out (deleted in
+ * Planner, not yet in the calendar), use the edit's times (moved), or take it as it is.
+ */
+function pendingView(edits: DeviceEdit[], externalId: string, startAt: string): 'skip' | { startAt: string; endAt: string } | null {
+  for (const edit of edits) {
+    if (edit.kind === 'delete') {
+      if (edit.externalId === externalId) return 'skip';
+      const sameSeries = seriesKey({ id: '', source: 'device', externalId }) === seriesKey({ id: '', source: 'device', externalId: edit.externalId });
+      const at = occurrenceStart(externalId) ?? startAt;
+      if (edit.span === 'future' && sameSeries && Date.parse(at) >= Date.parse(edit.occurrenceStartAt)) return 'skip';
+    } else if (edit.externalId === externalId && edit.startAt && edit.endAt) {
+      return { startAt: edit.startAt, endAt: edit.endAt };
+    }
+  }
+  return null;
 }
 
 /** A bridge that hasn't synced for this long is presumed gone, and another device may take over. */
@@ -104,6 +130,10 @@ export async function syncDevice(planner: Planner, input: DeviceSyncInput): Prom
   const to = iso(input.to);
   if (to <= from) throw new UserError('The sync window must end after it starts.');
 
+  // What the bridge made of the edits it was handed last time.
+  const rejected: DeviceSyncResult['rejected'] = planner.settleDeviceEdits(input.appliedEdits ?? [], input.failedEdits ?? []);
+  const edits = planner.pendingDeviceEdits();
+
   // Mirror device events. Done in one transaction so a half-applied sync never shows.
   const seen = new Set<string>();
   let upserted = 0;
@@ -113,8 +143,13 @@ export async function syncDevice(planner: Planner, input: DeviceSyncInput): Prom
       const startAt = iso(e.startAt);
       const endAt = iso(e.endAt);
       if (endAt <= startAt || seen.has(e.externalId)) continue;
+      const pending = pendingView(edits, e.externalId, startAt);
+      if (pending === 'skip') continue;
       seen.add(e.externalId);
-      const fields = { title: e.title || '(no title)', notes: e.notes ?? '', startAt, endAt, allDay: !!e.allDay, calendarFree: !!e.free };
+      const fields = {
+        title: e.title || '(no title)', notes: e.notes ?? '', allDay: !!e.allDay, calendarFree: !!e.free,
+        ...(pending ?? { startAt, endAt }),
+      };
       const existing = store.getEventByExternalId('device', e.externalId);
       if (existing) store.updateEvent(existing.id, fields);
       else store.createEvent({ ...fields, externalId: e.externalId, source: 'device' });
@@ -129,7 +164,6 @@ export async function syncDevice(planner: Planner, input: DeviceSyncInput): Prom
   });
 
   // Apply what the user did in Apple Calendar to events Planner wrote there.
-  const rejected: DeviceSyncResult['rejected'] = [];
   for (const c of input.blockChanges ?? []) {
     const block = store.getEvent(c.id);
     if (!block) continue; // already gone: nothing to do
@@ -152,5 +186,5 @@ export async function syncDevice(planner: Planner, input: DeviceSyncInput): Prom
   const at = new Date().toISOString();
   store.setValue('device_last_sync', { at, from, to, events: upserted });
   if (input.device) store.setValue('device_bridge', { id: input.device.id, name: input.device.name, at } satisfies Bridge);
-  return { upserted, removed, blocks, rejected };
+  return { upserted, removed, blocks, rejected, deviceEdits: planner.pendingDeviceEdits() };
 }
