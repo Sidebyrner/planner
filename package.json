@@ -1,6 +1,7 @@
 {
   "name": "planner",
   "version": "0.1.0",
+  "license": "MIT",
   "scripts": {
     "test": "vitest run",
     "dev": "tsx watch --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/server/index.ts",
