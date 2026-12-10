@@ -7,6 +7,7 @@ One place for tasks and calendar, built to be driven by you and by your AI agent
 - **Plain-language capture.** Type `Draft proposal by Friday 2h !high` or `Call supplier Monday 2pm 30 min`.
 - **Google Calendar sync.** Your real meetings appear here; blocks you book here appear in Google. Moves and deletions go both ways.
 - **MCP server.** Claude (or any MCP client) can read your agenda, add tasks, find free time and schedule work through `/mcp`.
+- **Works with [Chalk](https://github.com/Sidebyrner/chalk-fitness).** Workouts from Chalk, a climbing and lifting app, are booked here around your shifts, so training sits on the same calendar as everything else. See [Works with Chalk](#works-with-chalk).
 
 Single user. One Node process, one SQLite file.
 
@@ -96,6 +97,31 @@ For a regular check-in against one project, `list_tasks` takes `compact: true` (
 Then ask things like "what's on my plate today?", "add a 2-hour task to draft the winter menu, due Tuesday, and find time for it", or "I'm out Thursday afternoon, move my blocks".
 
 claude.ai and the Claude apps can also connect through OAuth: add `<public address>/mcp` as a custom connector with no header, and Planner shows a page asking for your app password and whether the connector may change things or only read. The sign-in and token addresses Planner gives the connector are built from `MCP_PUBLIC_URL` (or `PUBLIC_URL` when that's unset), so set `MCP_PUBLIC_URL` when the address agents reach `/mcp` at isn't `PUBLIC_URL`, for example a public Tailscale Funnel address next to a tailnet-only app. `/oauth/*` and `/.well-known/oauth-*` must be reachable at that address too.
+
+## Works with Chalk
+
+[Chalk](https://github.com/Sidebyrner/chalk-fitness) is a climbing and lifting app for iPhone and Mac with its own MCP server. Planner holds the calendar and Chalk holds the training. Neither app calls the other: Claude is connected to both and keeps them in step.
+
+```
+                 ┌──────────────────────────┐
+                 │          Claude          │
+                 └──────┬────────────┬──────┘
+               MCP      │            │      MCP
+     ┌──────────────────▼───┐    ┌───▼────────────────────┐
+     │       Planner        │    │         Chalk          │
+     │ shifts, tasks, free  │    │ plan, sessions, logs,  │
+     │ time, booked blocks  │    │ recovery, consistency  │
+     └──────────────────────┘    └────────────────────────┘
+```
+
+Planning a week of training:
+
+1. Claude reads the week's sessions from Chalk and your shifts and free time from Planner (`get_agenda`, `find_free_slots`).
+2. It books each workout as an event here (`create_event`), around work and your other blocks.
+3. It calls Chalk's `schedule_session` with the same start, end and the Planner event id, and the phone reminds you from that time.
+4. When a shift moves, Claude moves the block here (`update_event`) and the session in Chalk together.
+
+The workout shows up on your calendar, in Google Calendar if it is connected, and in Chalk, and all three point to the same block. Connect both MCP servers to the same Claude to use them together.
 
 ## Sync with the iOS and macOS apps
 
