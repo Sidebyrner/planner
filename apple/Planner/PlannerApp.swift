@@ -5,7 +5,7 @@ import SwiftUI
 struct PlannerApp: App {
     static let mainWindowID = "main"
 
-    @State private var model = AppModel()
+    @State private var model = AppModel.launch()
     #if os(macOS)
     /// For Settings, which isn't one of the planner windows.
     @State private var settingsRouter = Router()
@@ -169,9 +169,13 @@ struct PlannerCommands: Commands {
             }
             Button("Routines") { router?.selection = .routines }
                 .keyboardShortcut("5", modifiers: .command)
+            Button("Year") { router?.selection = .year }
+                .keyboardShortcut("6", modifiers: .command)
+                .disabled(model.state?.hasYear != true)
             Divider()
             Button(showCalendar ? "Hide Calendar" : "Show Calendar") { showCalendar.toggle() }
                 .keyboardShortcut("k", modifiers: [.command, .option])
+                .disabled(router?.selection == .year) // no calendar beside the year
             Divider()
         }
         #endif

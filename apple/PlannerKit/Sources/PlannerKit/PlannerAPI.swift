@@ -287,7 +287,7 @@ public struct PlannerAPI: Sendable {
         var code: String?
     }
 
-    private func call<Response: Decodable>(
+    func call<Response: Decodable>(
         _ method: String,
         _ path: String,
         body: (any Encodable)? = nil,

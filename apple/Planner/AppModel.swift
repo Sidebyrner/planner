@@ -122,6 +122,10 @@ final class AppModel {
     private(set) var plannerCalendarID: String?
     /// Gmail, loaded when the Inbox is open.
     let inbox = InboxStore()
+    #if os(macOS)
+    /// The year plan, loaded when Year is open.
+    let year = YearModel()
+    #endif
 
     // MARK: Plumbing
 
@@ -130,14 +134,27 @@ final class AppModel {
     private(set) var engine: SyncEngine?
     private var started = false
 
-    /// `offline` (tests): no saved server, token or Keychain, so nothing ever reaches a server.
+    /// The app's own model. In debug builds, PLANNER_TRY_DIR=<folder> keeps everything in that folder
+    /// instead: no Keychain, App Group or calendar. With PLANNER_SERVER_URL and PLANNER_DEVICE_TOKEN
+    /// it uses a throwaway server, so the app can be tried with invented data beside the real one.
+    static func launch() -> AppModel {
+        #if DEBUG
+        if let dir = ProcessInfo.processInfo.environment["PLANNER_TRY_DIR"], !dir.isEmpty {
+            return AppModel(calendarStore: InMemoryCalendarStore(calendars: []), cache: PlannerCache(directory: URL(filePath: dir)), offline: true)
+        }
+        #endif
+        return AppModel()
+    }
+
+    /// `offline` (tests, and `launch` above): no saved server, token or Keychain, so nothing reaches a
+    /// server unless the launch environment names one.
     init(calendarStore: CalendarStore? = nil, cache: PlannerCache? = nil, offline: Bool = false) {
         self.calendarStore = calendarStore ?? EventKitCalendarStore()
         // In the App Group, so the widget and share extension see the same state and outbox.
         self.cache = cache ?? SharedStore.cache()
         // The address from this app's defaults, else from the shared copy (a reinstall or a build
         // with another bundle container keeps the Keychain and App Group but not the defaults).
-        self.serverURL = offline ? "" : UserDefaults.standard.string(forKey: Keys.server) ?? SharedCredentials.serverURL ?? ""
+        var savedServer = offline ? "" : UserDefaults.standard.string(forKey: Keys.server) ?? SharedCredentials.serverURL ?? ""
         var storedToken = offline ? "" : SharedCredentials.token ?? ""
         // Keep the shared copy of the address current for Siri and the widget.
         if !offline, let saved = UserDefaults.standard.string(forKey: Keys.server), SharedCredentials.serverURL != saved {
@@ -146,15 +163,21 @@ final class AppModel {
         #if DEBUG
         // Simulator screenshots: an unsigned build can't read the Keychain item saved by a signed one,
         // so allow the token from the launch environment. Compiled out of release builds.
+        if offline, let injected = ProcessInfo.processInfo.environment["PLANNER_SERVER_URL"] { savedServer = injected }
         if storedToken.isEmpty, let injected = ProcessInfo.processInfo.environment["PLANNER_DEVICE_TOKEN"], !injected.isEmpty {
             storedToken = injected
         }
         #endif
+        self.serverURL = savedServer
         self.token = storedToken
         self.busyCalendarIDs = (UserDefaults.standard.array(forKey: Keys.busyCalendars) as? [String]).map(Set.init)
-        self.isCalendarBridge = UserDefaults.standard.object(forKey: Keys.calendarBridge) as? Bool ?? Self.bridgeByDefault
+        // Never offline: that calendar is made up and starts empty, which would read as deleting every block.
+        self.isCalendarBridge = !offline && UserDefaults.standard.object(forKey: Keys.calendarBridge) as? Bool ?? Self.bridgeByDefault
         self.remindersEnabled = UserDefaults.standard.bool(forKey: Keys.reminders)
         rebuildEngine()
+        #if os(macOS)
+        year.engine = { [weak self] in self?.engine }
+        #endif
         state = engine?.cachedStateWithPending() ?? self.cache.loadState()
         pendingChanges = engine?.outbox.count ?? 0
         refreshCalendarInfo()
@@ -202,6 +225,9 @@ final class AppModel {
         do {
             let report = try await engine.sync()
             if let state = report.state { self.state = state }
+            #if os(macOS)
+            if let plan = report.year { year.received(plan) }
+            #endif
             // A server nobody has confirmed a time zone on plans in UTC. Adopt this device's,
             // the same way the web app does on first visit.
             if let settings = report.state?.settings, !settings.timezoneConfirmed {
@@ -285,6 +311,35 @@ final class AppModel {
         }
         refreshCalendarInfo()
         await sync()
+    }
+
+    // MARK: The year
+
+    /// "Today is for: Raised beds · 1 h at 7 PM." Only while it's about today: a copy saved
+    /// yesterday would name yesterday's work.
+    func yearLine(now: Date = Date()) -> String? { Self.yearLine(state?.year, syncedAt: lastSyncAt, now: now) }
+
+    static func yearLine(_ year: YearToday?, syncedAt: Date?, now: Date) -> String? {
+        guard let syncedAt, Calendar.current.isDate(syncedAt, inSameDayAs: now) else { return nil }
+        return year?.today
+    }
+
+    /// Time booked for this year's goals on a day, with the goal's name when it's known.
+    func yearBlocks(on day: LocalDay) -> [(event: CalEvent, goal: String?)] {
+        guard let state else { return [] }
+        let zone = TimeZone(identifier: state.settings.timezone) ?? .current
+        let goals = Dictionary(state.tasks.compactMap { task in task.goalId.map { (task.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        return state.events
+            .filter { !$0.allDay && $0.allTaskIds.contains { goals[$0] != nil } && LocalDay($0.startAt, in: zone) == day }
+            .sorted { $0.startAt < $1.startAt }
+            .map { event in
+                let id = event.allTaskIds.lazy.compactMap { goals[$0] }.first
+                #if os(macOS)
+                return (event, year.plan?.items.first { $0.id == id }?.title)
+                #else
+                return (event, nil)
+                #endif
+            }
     }
 
     // MARK: Actions

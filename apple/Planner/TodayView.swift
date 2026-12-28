@@ -161,6 +161,9 @@ struct TodayView: View {
             if !parts.isEmpty {
                 Text(parts.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
             }
+            if let line = model.yearLine(now: now) {
+                Text(line).font(.callout.weight(.medium)).padding(.top, 4).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .accessibilityElement(children: .combine)
     }

@@ -9,6 +9,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "PlannerKit"),
-        .testTarget(name: "PlannerKitTests", dependencies: ["PlannerKit"]),
+        // Fixtures are read from the source folder, so the Mac app's tests can share them.
+        .testTarget(name: "PlannerKitTests", dependencies: ["PlannerKit"], exclude: ["Fixtures"]),
     ]
 )

@@ -1,0 +1,1575 @@
+{
+ "view": {
+  "year": 2027,
+  "started": true,
+  "today": "2026-12-28",
+  "plan": {
+   "year": 2027,
+   "maxPush": 2,
+   "leaveEmptyPct": 50,
+   "wakingStart": "07:00",
+   "wakingEnd": "22:00",
+   "showSlots": true,
+   "usualWeek": {
+    "workMin": 2400,
+    "otherMin": 0
+   }
+  },
+  "room": {
+   "usualWeek": {
+    "workHours": 40,
+    "otherHours": 0,
+    "from": "yours"
+   },
+   "openHours": 65,
+   "everydayHours": 6,
+   "yearHours": 29.5,
+   "workTakes": {
+    "factor": 1.5,
+    "basis": "cautious",
+    "tasks": 0
+   }
+  },
+  "areas": [
+   {
+    "id": "area-home",
+    "name": "Home",
+    "color": "amber",
+    "emoji": "🏡",
+    "sortOrder": 0,
+    "archived": false,
+    "steadyMin": 240
+   },
+   {
+    "id": "area-making",
+    "name": "Making",
+    "color": "indigo",
+    "emoji": "🛠️",
+    "sortOrder": 1,
+    "archived": false,
+    "steadyMin": 240
+   },
+   {
+    "id": "area-body",
+    "name": "Body",
+    "color": "green",
+    "emoji": "🌿",
+    "sortOrder": 2,
+    "archived": false,
+    "steadyMin": 240
+   },
+   {
+    "id": "area-people",
+    "name": "People",
+    "color": "rose",
+    "emoji": "💬",
+    "sortOrder": 3,
+    "archived": false,
+    "steadyMin": 240
+   }
+  ],
+  "areasSaved": true,
+  "items": [
+   {
+    "id": "idea-2027-5b675a6ef722d2b9",
+    "year": 2027,
+    "kind": "goal",
+    "status": "this_year",
+    "title": "Learn to sail",
+    "why": "",
+    "areaId": "area-body",
+    "finishLine": "The raised beds are planted.",
+    "startDate": "2027-01-04",
+    "endDate": "2027-04-25",
+    "slot": null,
+    "neededMin": 2400,
+    "firstStep": "Make a list for: Learn to sail",
+    "sortOrder": 0,
+    "origin": "me",
+    "eventId": null,
+    "updatedAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "id": "big-2027",
+    "year": 2027,
+    "kind": "big",
+    "status": "this_year",
+    "title": "Walk a long trail over a weekend",
+    "why": "You said “outside” gave you energy.",
+    "areaId": null,
+    "finishLine": "",
+    "startDate": null,
+    "endDate": null,
+    "slot": null,
+    "neededMin": null,
+    "firstStep": "",
+    "sortOrder": 1,
+    "origin": "me",
+    "eventId": null,
+    "updatedAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "id": "idea-2027-0a26fc1200d462eb",
+    "year": 2027,
+    "kind": "goal",
+    "status": "this_year",
+    "title": "Pottery fair stall",
+    "why": "",
+    "areaId": "area-making",
+    "finishLine": "The raised beds are planted.",
+    "startDate": "2027-01-04",
+    "endDate": "2027-05-02",
+    "slot": null,
+    "neededMin": 2400,
+    "firstStep": "Make a list for: Pottery fair stall",
+    "sortOrder": 1,
+    "origin": "me",
+    "eventId": null,
+    "updatedAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "id": "idea-2027-2d664ffc640e0d9d",
+    "year": 2027,
+    "kind": "goal",
+    "status": "this_year",
+    "title": "Plant the raised beds",
+    "why": "",
+    "areaId": "area-home",
+    "finishLine": "The raised beds are planted.",
+    "startDate": "2027-01-04",
+    "endDate": "2027-05-02",
+    "slot": null,
+    "neededMin": 2400,
+    "firstStep": "Make a list for: Plant the raised beds",
+    "sortOrder": 2,
+    "origin": "me",
+    "eventId": null,
+    "updatedAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "id": "idea-2027-2b21301ebed8fee7",
+    "year": 2027,
+    "kind": "goal",
+    "status": "later",
+    "title": "Sort the loft",
+    "why": "",
+    "areaId": "area-home",
+    "finishLine": "",
+    "startDate": null,
+    "endDate": null,
+    "slot": null,
+    "neededMin": null,
+    "firstStep": "",
+    "sortOrder": 5,
+    "origin": "me",
+    "eventId": null,
+    "updatedAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "id": "idea-2027-fed999cdf4625c13",
+    "year": 2027,
+    "kind": "goal",
+    "status": "later",
+    "title": "Write to gran",
+    "why": "",
+    "areaId": "area-people",
+    "finishLine": "",
+    "startDate": null,
+    "endDate": null,
+    "slot": null,
+    "neededMin": null,
+    "firstStep": "",
+    "sortOrder": 6,
+    "origin": "me",
+    "eventId": null,
+    "updatedAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "id": "habit-2027-q1",
+    "year": 2027,
+    "kind": "habit",
+    "status": "this_year",
+    "title": "Ten minutes outside before lunch",
+    "why": "You said “outside” gave you energy.",
+    "areaId": null,
+    "finishLine": "",
+    "startDate": "2027-01-01",
+    "endDate": "2027-03-31",
+    "slot": "q1",
+    "neededMin": null,
+    "firstStep": "",
+    "sortOrder": 7,
+    "origin": "me",
+    "eventId": null,
+    "updatedAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "id": "off-2027-2027-05-17",
+    "year": 2027,
+    "kind": "off",
+    "status": "this_year",
+    "title": "Time off",
+    "why": "",
+    "areaId": null,
+    "finishLine": "",
+    "startDate": "2027-05-17",
+    "endDate": "2027-05-23",
+    "slot": null,
+    "neededMin": null,
+    "firstStep": "",
+    "sortOrder": 8,
+    "origin": "me",
+    "eventId": null,
+    "updatedAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "id": "adventure-2027-1",
+    "year": 2027,
+    "kind": "adventure",
+    "status": "this_year",
+    "title": "Walk somewhere you have only driven past",
+    "why": "You said “outside” gave you energy.",
+    "areaId": null,
+    "finishLine": "",
+    "startDate": null,
+    "endDate": null,
+    "slot": "1",
+    "neededMin": null,
+    "firstStep": "",
+    "sortOrder": 9,
+    "origin": "me",
+    "eventId": null,
+    "updatedAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "id": "maybe-choir",
+    "year": 2027,
+    "kind": "goal",
+    "status": "maybe",
+    "title": "Try a choir",
+    "why": "",
+    "areaId": "area-people",
+    "finishLine": "",
+    "startDate": null,
+    "endDate": null,
+    "slot": null,
+    "neededMin": null,
+    "firstStep": "",
+    "sortOrder": 10,
+    "origin": "me",
+    "eventId": null,
+    "updatedAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "id": "no-shed",
+    "year": 2027,
+    "kind": "goal",
+    "status": "not_this_year",
+    "title": "Repaint the shed",
+    "why": "",
+    "areaId": "area-home",
+    "finishLine": "",
+    "startDate": null,
+    "endDate": null,
+    "slot": null,
+    "neededMin": null,
+    "firstStep": "",
+    "sortOrder": 11,
+    "origin": "me",
+    "eventId": null,
+    "updatedAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "id": "adventure-2027-4",
+    "year": 2027,
+    "kind": "adventure",
+    "status": "this_year",
+    "title": "Sleep under the stars",
+    "why": "",
+    "areaId": null,
+    "finishLine": "",
+    "startDate": "2027-08-07",
+    "endDate": "2027-08-08",
+    "slot": "4",
+    "neededMin": null,
+    "firstStep": "",
+    "sortOrder": 12,
+    "origin": "me",
+    "eventId": null,
+    "updatedAt": "2026-12-28T15:00:00.000Z"
+   }
+  ],
+  "answers": [
+   {
+    "key": "adventure:1",
+    "value": {
+     "title": "Walk somewhere you have only driven past",
+     "why": "You said “outside” gave you energy."
+    },
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "areas",
+    "value": [
+     "Home",
+     "Making",
+     "Body",
+     "People"
+    ],
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "big",
+    "value": {
+     "title": "Walk a long trail over a weekend",
+     "why": "You said “outside” gave you energy."
+    },
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "book",
+    "value": null,
+    "skipped": true,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "dates",
+    "value": true,
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "done",
+    "value": true,
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "drain",
+    "value": "late nights and scrolling my phone",
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "dump",
+    "value": [
+     "Plant the raised beds",
+     "Learn to sail",
+     "Pottery fair stall",
+     "Sort the loft",
+     "Write to gran"
+    ],
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "energy",
+    "value": "Being outside, my sister",
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "finish:idea-2027-0a26fc1200d462eb",
+    "value": "The raised beds are planted.",
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "finish:idea-2027-2d664ffc640e0d9d",
+    "value": "The raised beds are planted.",
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "finish:idea-2027-5b675a6ef722d2b9",
+    "value": "The raised beds are planted.",
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "firstStep:idea-2027-0a26fc1200d462eb",
+    "value": "Make a list for: Pottery fair stall",
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "firstStep:idea-2027-2d664ffc640e0d9d",
+    "value": "Make a list for: Plant the raised beds",
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "firstStep:idea-2027-5b675a6ef722d2b9",
+    "value": "Make a list for: Learn to sail",
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "goals",
+    "value": [
+     "idea-2027-5b675a6ef722d2b9",
+     "idea-2027-0a26fc1200d462eb",
+     "idea-2027-2d664ffc640e0d9d"
+    ],
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "habit:q1",
+    "value": {
+     "title": "Ten minutes outside before lunch",
+     "why": "You said “outside” gave you energy."
+    },
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "more",
+    "value": "dancing and making things",
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "pace",
+    "value": {
+     "lighter": 0
+    },
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "quarter",
+    "value": true,
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "rest",
+    "value": [
+     {
+      "title": "Time off",
+      "startDate": "2027-05-17",
+      "endDate": "2027-05-23"
+     }
+    ],
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "rough",
+    "value": {
+     "lighter": 0
+    },
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "size:idea-2027-0a26fc1200d462eb",
+    "value": 40,
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "size:idea-2027-2d664ffc640e0d9d",
+    "value": 40,
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "size:idea-2027-5b675a6ef722d2b9",
+    "value": 40,
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "sort:idea-2027-0a26fc1200d462eb",
+    "value": {
+     "status": "this_year",
+     "areaId": "area-making"
+    },
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "sort:idea-2027-2b21301ebed8fee7",
+    "value": {
+     "status": "this_year",
+     "areaId": "area-home"
+    },
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "sort:idea-2027-2d664ffc640e0d9d",
+    "value": {
+     "status": "this_year",
+     "areaId": "area-home"
+    },
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "sort:idea-2027-5b675a6ef722d2b9",
+    "value": {
+     "status": "this_year",
+     "areaId": "area-body"
+    },
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "sort:idea-2027-fed999cdf4625c13",
+    "value": {
+     "status": "this_year",
+     "areaId": "area-people"
+    },
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "start",
+    "value": true,
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "timeOff",
+    "value": null,
+    "skipped": true,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   },
+   {
+    "key": "usualWeek",
+    "value": {
+     "workHours": 40,
+     "otherHours": 0
+    },
+    "skipped": false,
+    "source": "app",
+    "answeredAt": "2026-12-28T15:00:00.000Z"
+   }
+  ],
+  "dates": [
+   {
+    "source": "device",
+    "id": "birthday",
+    "title": "Sam’s birthday",
+    "startDate": "2027-02-02",
+    "endDate": "2027-02-02",
+    "counts": null,
+    "away": false
+   },
+   {
+    "source": "device",
+    "id": "trip",
+    "title": "Lisbon with Sam",
+    "startDate": "2027-03-06",
+    "endDate": "2027-03-13",
+    "counts": null,
+    "away": true
+   }
+  ],
+  "weeks": [
+   {
+    "weekStart": "2026-12-28",
+    "basis": "calendar",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-01-04",
+    "basis": "calendar",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-01-11",
+    "basis": "calendar",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-01-18",
+    "basis": "calendar",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-01-25",
+    "basis": "calendar",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-02-01",
+    "basis": "calendar",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-02-08",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-02-15",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-02-22",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-03-01",
+    "basis": "estimate",
+    "daysOff": 2,
+    "openMin": 2786,
+    "yearMin": 1264,
+    "askedMin": 480,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-03-08",
+    "basis": "estimate",
+    "daysOff": 6,
+    "openMin": 557,
+    "yearMin": 253,
+    "askedMin": 0,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-03-15",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-03-22",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-03-29",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-04-05",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-04-12",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-body"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-04-19",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-body"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-04-26",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-body"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-05-03",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-body"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-05-10",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-body"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-05-17",
+    "basis": "estimate",
+    "daysOff": 7,
+    "openMin": 0,
+    "yearMin": 0,
+    "askedMin": 0,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-05-24",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-body"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-05-31",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-06-07",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-making"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-06-14",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-making"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-06-21",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 840,
+    "pushAreas": [
+     "area-making"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-06-28",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-07-05",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-07-12",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-making"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-07-19",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-making"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-07-26",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-making"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-08-02",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-making"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-08-09",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-making"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-08-16",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1200,
+    "pushAreas": [
+     "area-making"
+    ],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-08-23",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-08-30",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-09-06",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-09-13",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-09-20",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 480,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-09-27",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 480,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-10-04",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-10-11",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 1680,
+    "pushAreas": [
+     "area-making",
+     "area-body",
+     "area-people"
+    ],
+    "fits": false,
+    "note": "That’s three areas on Push. Which one can wait?"
+   },
+   {
+    "weekStart": "2027-10-18",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-10-25",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-11-01",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-11-08",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-11-15",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-11-22",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-11-29",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-12-06",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-12-13",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 960,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-12-20",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 480,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   },
+   {
+    "weekStart": "2027-12-27",
+    "basis": "estimate",
+    "daysOff": 0,
+    "openMin": 3900,
+    "yearMin": 1770,
+    "askedMin": 480,
+    "pushAreas": [],
+    "fits": true,
+    "note": null
+   }
+  ],
+  "pace": {
+   "area-home": {
+    "levels": [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     1,
+     0,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     0,
+     2,
+     2,
+     2,
+     2,
+     1,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     1,
+     1,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     1,
+     1
+    ],
+    "painted": []
+   },
+   "area-making": {
+    "levels": [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     1,
+     0,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     0,
+     2,
+     2,
+     3,
+     3,
+     3,
+     2,
+     2,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     2,
+     2,
+     2,
+     2,
+     1,
+     1,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     1,
+     1
+    ],
+    "painted": [
+     "2027-06-07",
+     "2027-06-14",
+     "2027-06-21",
+     "2027-10-11"
+    ]
+   },
+   "area-body": {
+    "levels": [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     1,
+     0,
+     2,
+     2,
+     2,
+     2,
+     3,
+     3,
+     3,
+     3,
+     3,
+     0,
+     3,
+     2,
+     2,
+     2,
+     1,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     1,
+     1,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     1,
+     1
+    ],
+    "painted": [
+     "2027-10-11"
+    ]
+   },
+   "area-people": {
+    "levels": [
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     1,
+     0,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     0,
+     2,
+     2,
+     2,
+     2,
+     1,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     1,
+     1,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     1,
+     1
+    ],
+    "painted": [
+     "2027-10-11"
+    ]
+   }
+  },
+  "weekNotes": [
+   {
+    "weekStart": "2027-01-04",
+    "focusItemId": null,
+    "focus": "Pottery fair stall",
+    "fit": null
+   }
+  ],
+  "goalFits": [
+   {
+    "id": "idea-2027-5b675a6ef722d2b9",
+    "needMin": 3600,
+    "haveMin": 3960,
+    "shortMin": 0,
+    "fits": true,
+    "smallerMin": 2640,
+    "laterDate": null,
+    "pushWeeks": null,
+    "choices": []
+   },
+   {
+    "id": "idea-2027-0a26fc1200d462eb",
+    "needMin": 3600,
+    "haveMin": 3720,
+    "shortMin": 0,
+    "fits": true,
+    "smallerMin": 2460,
+    "laterDate": null,
+    "pushWeeks": null,
+    "choices": []
+   },
+   {
+    "id": "idea-2027-2d664ffc640e0d9d",
+    "needMin": 3600,
+    "haveMin": 3720,
+    "shortMin": 0,
+    "fits": true,
+    "smallerMin": 2460,
+    "laterDate": null,
+    "pushWeeks": null,
+    "choices": []
+   }
+  ],
+  "draftLines": [
+   "Two lighter weeks each season.",
+   "Body gets a push from 12 April, since you want more dancing.",
+   "No more than two areas on Push at once."
+  ],
+  "standOut": [
+   "The week of 11 October: That’s three areas on Push. Which one can wait?",
+   "There’s no break between 23 May and 31 December."
+  ],
+  "ask": null,
+  "summary": "One big thing: Walk a long trail over a weekend. Three goals: Learn to sail, Pottery fair stall and Plant the raised beds. Rest: 17 to 23 May. First step: Make a list for: Learn to sail.",
+  "welcomeBack": null,
+  "next": null,
+  "stop": null,
+  "minutesLeft": 0,
+  "skipped": [
+   {
+    "key": "book",
+    "title": "Book the first one this week?"
+   },
+   {
+    "key": "timeOff",
+    "title": "Add your time off to the calendar?"
+   }
+  ],
+  "finished": true
+ },
+ "today": {
+  "year": 2027,
+  "today": "Nothing from your year today. That’s fine.",
+  "focus": null,
+  "goals": [
+   {
+    "id": "idea-2027-5b675a6ef722d2b9",
+    "title": "Learn to sail",
+    "areaId": "area-body"
+   },
+   {
+    "id": "big-2027",
+    "title": "Walk a long trail over a weekend",
+    "areaId": null
+   },
+   {
+    "id": "idea-2027-0a26fc1200d462eb",
+    "title": "Pottery fair stall",
+    "areaId": "area-making"
+   },
+   {
+    "id": "idea-2027-2d664ffc640e0d9d",
+    "title": "Plant the raised beds",
+    "areaId": "area-home"
+   }
+  ],
+  "card": {
+   "id": "2026-12-28:idea-2027-5b675a6ef722d2b9",
+   "itemId": "idea-2027-5b675a6ef722d2b9",
+   "title": "Make a list for: Learn to sail",
+   "because": "It’s for “Learn to sail”. You’re free after “Garden centre”.",
+   "minutes": 30,
+   "startAt": "2026-12-28T22:00:00.000Z",
+   "endAt": "2026-12-28T22:30:00.000Z"
+  }
+ }
+}

@@ -106,4 +106,27 @@ final class AppModelTests: XCTestCase {
         m.restore(saved)
         XCTAssertEqual(m.state?.tasks.first?.status, .todo)
     }
+
+    func testTodaysYearLineIsOnlyShownOnTheDayItWasMade() throws {
+        let year = try SampleYear.load().today
+        let now = Date()
+        XCTAssertFalse(year.today.isEmpty)
+        XCTAssertEqual(AppModel.yearLine(year, syncedAt: now, now: now), year.today)
+        XCTAssertNil(AppModel.yearLine(year, syncedAt: nil, now: now))
+        XCTAssertNil(AppModel.yearLine(year, syncedAt: now.addingTimeInterval(-86_400), now: now), "yesterday's line names yesterday's work")
+        XCTAssertNil(AppModel.yearLine(nil, syncedAt: now, now: now))
+    }
+
+    func testTimeBookedForAGoalIsFoundByDay() throws {
+        let m = model()
+        var paint = try task("paint")
+        paint.goalId = "goal-1"
+        let evening = try XCTUnwrap(PlannerJSON.parseDate("2027-03-02T19:00:00.000Z"))
+        m.restore(try state(tasks: [paint, try task("chores")], events: [
+            try block("b1", task: "paint", start: evening, minutes: 60),
+            try block("b2", task: "chores", start: evening, minutes: 60),
+        ]))
+        XCTAssertEqual(m.yearBlocks(on: LocalDay("2027-03-02")).map(\.event.id), ["b1"])
+        XCTAssertEqual(m.yearBlocks(on: LocalDay("2027-03-03")).count, 0)
+    }
 }

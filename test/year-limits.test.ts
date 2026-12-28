@@ -20,7 +20,7 @@ describe('what a week can hold', () => {
   it('fits Steady and two on Push, and says plainly when a third is too much', () => {
     expect(week([])).toMatchObject({ askedMin: 15 * 60, fits: true, note: null });
     expect(week(['making', 'body'])).toMatchObject({ askedMin: 24 * 60, fits: true });
-    expect(week(['making', 'body', 'people'])).toMatchObject({ askedMin: 28 * 60, fits: false, note: "That's one hour over, and three areas on Push. Which one can wait?" });
+    expect(week(['making', 'body', 'people'])).toMatchObject({ askedMin: 28 * 60, fits: false, note: "That’s one hour over, and three areas on Push. Which one can wait?" });
   });
 
   it('goes by the Push limit you set', () => {

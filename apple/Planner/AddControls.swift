@@ -174,7 +174,7 @@ final class Router {
 
     /// What the source list (Mac, iPad) has selected. Kept in step with `place`, so an iPad
     /// window that narrows to tabs lands on the matching tab.
-    var selection: SidebarItem = SidebarItem(Router.launchPlace) {
+    var selection: SidebarItem = Router.launchSelection {
         didSet {
             if let place = selection.place, place != self.place { self.place = place }
         }
@@ -182,6 +182,14 @@ final class Router {
 
     private static var launchPlace: Place {
         Place(rawValue: UserDefaults.standard.string(forKey: "PlannerTab") ?? "") ?? .today
+    }
+
+    /// The year has no tab, so `-PlannerTab year` only moves the source list.
+    private static var launchSelection: SidebarItem {
+        #if os(macOS)
+        if UserDefaults.standard.string(forKey: "PlannerTab") == "year" { return .year }
+        #endif
+        return SidebarItem(launchPlace)
     }
 
     /// A full-screen page (a conversation) hides the tab bar and floating buttons.

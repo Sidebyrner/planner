@@ -217,7 +217,7 @@ export function checkWeek(input: { yearMin: number; areas: YearArea[]; level: (a
     askedMin,
     pushAreas,
     fits: !parts.length,
-    note: parts.length ? `That's ${parts.join(', and ')}. Which one can wait?` : null,
+    note: parts.length ? `That’s ${parts.join(', and ')}. Which one can wait?` : null,
   };
 }
 

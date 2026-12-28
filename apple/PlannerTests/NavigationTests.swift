@@ -43,6 +43,19 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(router.place, .tasks)
     }
 
+    func testTheYearIsARowWithoutATab() {
+        let router = Router()
+        router.splitLayout = true
+        router.go(.projects)
+        router.selection = .year
+        XCTAssertEqual(router.place, .projects, "the tab stays where it was")
+        XCTAssertNil(router.sheet)
+        router.go(.today)
+        XCTAssertEqual(router.selection, .today)
+        // It isn't a routine, so the ⌥⌘ numbers stay with the ones people know.
+        XCTAssertFalse(Router.Flow.allCases.map(\.title).contains("Year"))
+    }
+
     func testRoutinesIsARowWithASourceListAndASheetWithout() {
         let split = Router()
         split.splitLayout = true

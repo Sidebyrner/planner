@@ -46,7 +46,9 @@ export const YearChange = z.discriminatedUnion('kind', [
       neededHours: z.number().min(0.5).max(2000).nullable().optional(), firstStep: Text(200).optional(), sortOrder: z.number().int().optional(), at: At,
     })
     .describe('Add or change a goal, adventure, habit, time off or fixed date. New ones need type and title. To drop one, set status "let_go" (or "later").'),
-  z.object({ kind: z.literal('pace'), areaId: Id, from: LocalDay, to: LocalDay.optional(), level: z.number().int().min(0).max(3) }).describe('Set an area\'s pace for a week or a run of weeks: 0 Off, 1 Slow, 2 Steady, 3 Push.'),
+  z
+    .object({ kind: z.literal('pace'), areaId: Id, from: LocalDay, to: LocalDay.optional(), level: z.number().int().min(0).max(3), drafted: z.boolean().optional() })
+    .describe('Set an area\'s pace for a week or a run of weeks: 0 Off, 1 Slow, 2 Steady, 3 Push. drafted: true only when undoing, to put Planner\'s own level back.'),
   z
     .object({
       kind: z.literal('area'), id: Id.optional(), name: Text(40).min(1).optional(), steadyHours: z.number().min(0.5).max(60).optional(), color: z.enum(PROJECT_COLORS).optional(),
@@ -509,7 +511,7 @@ export class YearPlans {
         if (!this.hasArea(change.areaId)) throw new NotFound(`No area with id ${change.areaId}.`);
         const weeks = weeksOfYear(year).filter((w) => w >= mondayOf(change.from) && w <= (change.to ?? change.from));
         if (!weeks.length) throw new UserError(`Those weeks aren't in ${year}.`);
-        for (const w of weeks) this.paint(year, change.areaId, w, change.level as PaceLevel, 'me');
+        for (const w of weeks) this.paint(year, change.areaId, w, change.level as PaceLevel, change.drafted ? 'draft' : 'me');
         const tight = this.context(year, now).limits.find((l) => weeks.includes(l.weekStart) && !l.fits);
         return { id: change.areaId, ...(tight ? { warning: `Week of ${spanWords(tight.weekStart, tight.weekStart)}: ${tight.note}` } : {}) };
       }

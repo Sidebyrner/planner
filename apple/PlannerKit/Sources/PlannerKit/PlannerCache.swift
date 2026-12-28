@@ -40,12 +40,12 @@ public struct PlannerCache: Sendable {
         try? saveOutbox(loadOutbox().filter { $0.id != id })
     }
 
-    private func load<T: Decodable>(_ name: String) -> T? {
+    func load<T: Decodable>(_ name: String) -> T? {
         guard let data = try? Data(contentsOf: directory.appending(path: name)) else { return nil }
         return try? PlannerJSON.decoder().decode(T.self, from: data)
     }
 
-    private func save<T: Encodable>(_ value: T, _ name: String) throws {
+    func save<T: Encodable>(_ value: T, _ name: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let data = try PlannerJSON.encoder().encode(value)
         try data.write(to: directory.appending(path: name), options: .atomic)

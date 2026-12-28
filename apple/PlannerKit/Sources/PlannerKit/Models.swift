@@ -236,6 +236,8 @@ public struct PlannerTask: Codable, Identifiable, Hashable, Sendable {
     public var activity: [TaskNote] = []
     /// How many entries the log has in all.
     public var activityCount: Int = 0
+    /// The year goal it's for, if any.
+    public var goalId: String? = nil
 
     public var isDone: Bool { status == .done }
     /// Parked for someday: kept, but off the lists and the calendar.
@@ -257,7 +259,7 @@ extension PlannerTask {
         case links, contact, source, externalRef, recurrence, seriesId, showFrom
         case waitingSince, repliedAt, replySnippet
         case pinnedAt, afterTaskId, minChunkMin, noSplit, actualMin
-        case labels, activity, activityCount
+        case labels, activity, activityCount, goalId
     }
 
     /// Fields added later are optional, so a cache or server from before them still decodes.
@@ -295,6 +297,7 @@ extension PlannerTask {
         labels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
         activity = (try? c.decodeIfPresent([TaskNote].self, forKey: .activity)) ?? []
         activityCount = try c.decodeIfPresent(Int.self, forKey: .activityCount) ?? activity.count
+        goalId = try c.decodeIfPresent(String.self, forKey: .goalId)
     }
 }
 
@@ -654,10 +657,14 @@ public struct AppState: Codable, Hashable, Sendable {
     public var gmail: GmailStatus? = nil
     /// Routines finished (Plan My Day…), by name: the day each was last done, YYYY-MM-DD.
     public var routinesDone: [String: String] = [:]
+    /// Today, from the year plan. nil until there is one.
+    public var year: YearToday? = nil
+    /// The server can plan a year at all (older ones don't mention it).
+    public var hasYear = false
 }
 
 extension AppState {
-    private enum CodingKeys: String, CodingKey { case tasks, events, settings, google, projects, gmail, routinesDone }
+    private enum CodingKeys: String, CodingKey { case tasks, events, settings, google, projects, gmail, routinesDone, year, hasYear }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -668,6 +675,9 @@ extension AppState {
         projects = try c.decodeIfPresent([Project].self, forKey: .projects) ?? []
         gmail = try? c.decodeIfPresent(GmailStatus.self, forKey: .gmail)
         routinesDone = try c.decodeIfPresent([String: String].self, forKey: .routinesDone) ?? [:]
+        year = try? c.decodeIfPresent(YearToday.self, forKey: .year)
+        // The server sends `year: null` before a plan is started; `hasYear` is this device's own note of it.
+        hasYear = try c.decodeIfPresent(Bool.self, forKey: .hasYear) ?? c.contains(.year)
     }
 }
 

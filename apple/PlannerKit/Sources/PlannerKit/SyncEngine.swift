@@ -52,6 +52,8 @@ public final class SyncEngine {
         public var changesSent = 0
         /// Offline changes the server refused (the task was deleted meanwhile, say), with why.
         public var changesRefused: [String] = []
+        /// The year plan after changes that were waiting for it went out, if any did.
+        public var year: YearPlan?
         /// Why the server wouldn't take this device's calendars (state was still fetched).
         public var bridgeRefusal: BridgeRefusal?
         public var state: AppState?
@@ -81,6 +83,8 @@ public final class SyncEngine {
     /// share extension add to it too.
     public var outbox: [PendingChange] { cache.loadOutbox() }
     private var inFlight: Task<Report, Error>?
+    /// The last batch of year changes on its way (see YearOutbox.swift).
+    var yearInFlight: Task<YearReport, Error>?
 
     public init(api: PlannerAPI, calendar: CalendarStore, cache: PlannerCache, options: Options = Options(), now: @escaping () -> Date = Date.init) {
         self.api = api
@@ -138,6 +142,13 @@ public final class SyncEngine {
     private func performSync() async throws -> Report {
         var report = Report()
         try await flushOutbox(into: &report)
+        if !cache.loadYearOutbox().isEmpty {
+            // On its own: trouble with the year never stops everything else from syncing.
+            if let year = try? await flushYear() {
+                report.year = year.view
+                report.changesRefused += year.refused
+            }
+        }
 
         // Without calendar access, never send an empty mirror: it would wipe the
         // server's copy of this device's events.
@@ -199,6 +210,10 @@ public final class SyncEngine {
         let state = try await api.state()
         try? cache.saveState(state)
         report.state = state
+        // The rest of the year's dates, once a day, for a plan that's under way.
+        if report.calendarSynced, let year = state.year?.year {
+            await sendYearDates(year, timeZone: TimeZone(identifier: state.settings.timezone) ?? .current)
+        }
         return report
     }
 

@@ -11,6 +11,8 @@ enum SidebarItem: Hashable {
     /// Tasks with no project.
     case unfiled
     case routines
+    /// The year plan. The Mac only.
+    case year
 
     /// Where a tab or a ⌘-number lands.
     init(_ place: Router.Place) {
@@ -22,14 +24,14 @@ enum SidebarItem: Hashable {
         }
     }
 
-    /// The iPhone tab this row belongs to; nil where there is none (Routines is a sheet there).
+    /// The iPhone tab this row belongs to; nil where there is none (Routines is a sheet there, the year isn't).
     var place: Router.Place? {
         switch self {
         case .today: .today
         case .inbox: .inbox
         case .tasks: .tasks
         case .projects, .project, .unfiled: .projects
-        case .routines: nil
+        case .routines, .year: nil
         }
     }
 }
@@ -46,6 +48,10 @@ struct SourceList: View {
             Section {
                 row(.today, "Today", "sun.max")
                 row(.inbox, "Inbox", "tray", count: model.inboxUnread)
+                #if os(macOS)
+                // Older servers can't plan a year; there the row stays away.
+                if model.state?.hasYear == true { row(.year, "Year", "map") }
+                #endif
             }
             Section("Tasks") {
                 row(.tasks(.all), "All Tasks", "checklist", count: open.count)
@@ -124,12 +130,15 @@ struct Workspace: View {
 
     static let calendarKey = "workspace.calendar"
 
+    /// The year needs the width, so the calendar steps aside while it's open.
+    private var calendarShown: Bool { showCalendar && router.selection != .year }
+
     var body: some View {
         #if os(macOS)
         HSplitView {
             content
-                .frame(minWidth: 340, idealWidth: 460, maxWidth: showCalendar ? 700 : .infinity, maxHeight: .infinity)
-            if showCalendar {
+                .frame(minWidth: 340, idealWidth: 460, maxWidth: calendarShown ? 700 : .infinity, maxHeight: .infinity)
+            if calendarShown {
                 CalendarView(paneTitle: true)
                     .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -138,8 +147,8 @@ struct Workspace: View {
         #else
         HStack(spacing: 0) {
             content
-                .frame(maxWidth: showCalendar ? 420 : .infinity)
-            if showCalendar {
+                .frame(maxWidth: calendarShown ? 420 : .infinity)
+            if calendarShown {
                 Divider()
                 NavigationStack {
                     CalendarView(paneTitle: true)
@@ -161,11 +170,13 @@ struct Workspace: View {
         NavigationStack {
             screen
                 .toolbar {
-                    ToolbarItem {
-                        Button { withAnimation(.planner) { showCalendar.toggle() } } label: {
-                            Label(showCalendar ? "Hide Calendar" : "Show Calendar", systemImage: "calendar")
+                    if router.selection != .year {
+                        ToolbarItem {
+                            Button { withAnimation(.planner) { showCalendar.toggle() } } label: {
+                                Label(showCalendar ? "Hide Calendar" : "Show Calendar", systemImage: "calendar")
+                            }
+                            .help(showCalendar ? "Hide the calendar (⌥⌘K)" : "Show the calendar (⌥⌘K)")
                         }
-                        .help(showCalendar ? "Hide the calendar (⌥⌘K)" : "Show the calendar (⌥⌘K)")
                     }
                 }
         }
@@ -183,6 +194,12 @@ struct Workspace: View {
             if model.state == nil || model.project(id: id) != nil { ProjectDetailView(projectId: id) } else { projects }
         case .unfiled: ProjectDetailView(projectId: nil)
         case .routines: RoutinesView()
+        case .year:
+            #if os(macOS)
+            YearView()
+            #else
+            TodayView()
+            #endif
         }
     }
 
