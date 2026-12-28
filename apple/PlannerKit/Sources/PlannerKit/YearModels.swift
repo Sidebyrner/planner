@@ -139,6 +139,8 @@ public struct YearDate: Codable, Hashable, Sendable, Identifiable {
     public var endDate: LocalDay
     /// It takes the days out of the year's hours (a trip); a birthday doesn't.
     public var away: Bool
+    /// What you said about it, if anything: "away", "note" or "hide".
+    public var counts: String?
 }
 
 /// One week's room and what its pace asks for.
@@ -247,4 +249,34 @@ public struct YearToday: Codable, Hashable, Sendable {
     /// "Today is for: Raised beds · 1 h at 7 PM."
     public var today: String
     public var focus: String?
+}
+
+extension YearPlan {
+    /// The calendar's dates that touch these days, each one once. The same holiday often sits in
+    /// several calendars, spelled with a different apostrophe. Leaves out dates you hid and ones
+    /// the plan already has, like time off you put on the calendar.
+    public func calendarDates(from: LocalDay? = nil, to: LocalDay? = nil) -> [YearDate] {
+        func key(_ title: String, _ start: LocalDay, _ end: LocalDay) -> String {
+            let plain = title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).filter { $0.isLetter || $0.isNumber }
+            return "\(plain.isEmpty ? title : plain)|\(start.text)|\(end.text)"
+        }
+        let planned = Set(items.compactMap { item in
+            item.status == .thisYear ? item.startDate.map { key(item.title, $0, item.endDate ?? $0) } : nil
+        })
+        var out: [YearDate] = []
+        var places: [String: Int] = [:]
+        for date in dates where date.counts != "hide" {
+            if let from, date.endDate < from { continue }
+            if let to, date.startDate > to { continue }
+            let key = key(date.title, date.startDate, date.endDate)
+            if planned.contains(key) { continue }
+            if let place = places[key] {
+                if date.away && !out[place].away { out[place] = date }
+            } else {
+                places[key] = out.count
+                out.append(date)
+            }
+        }
+        return out
+    }
 }

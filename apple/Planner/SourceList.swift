@@ -85,7 +85,7 @@ struct SourceList: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom, spacing: 0) { syncStatus }
+        .modifier(BottomStatus(status: syncStatus))
         .navigationTitle("Planner")
         #if os(iOS)
         .toolbar {
@@ -207,5 +207,18 @@ struct Workspace: View {
         ProjectsHomeView(onOpen: { id in
             router.selection = id == ProjectsHomeView.unfiledID ? .unfiled : .project(id)
         })
+    }
+}
+
+/// Keeps a line of status readable at the bottom of a list while the rows scroll under it.
+private struct BottomStatus<Status: View>: ViewModifier {
+    let status: Status
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            content.safeAreaBar(edge: .bottom, spacing: 0) { status }
+        } else {
+            content.safeAreaInset(edge: .bottom, spacing: 0) { status.background(.bar) }
+        }
     }
 }

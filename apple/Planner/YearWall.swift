@@ -191,21 +191,30 @@ struct YearWall: View {
 
     private func timeOff(_ scale: YearScale) -> some View {
         let off = plan.items.filter { $0.kind == .off && $0.status == .thisYear && $0.startDate != nil }
+        let dates = plan.calendarDates()
+        let away = dates.filter(\.away)
+        let days = off.map { ($0.startDate!, $0.endDate ?? $0.startDate!) } + away.map { ($0.startDate, $0.endDate) }
+        // Holidays and birthdays stay in the background: one small dot for a week that has any.
+        let others = Dictionary(grouping: dates.filter { date in
+            !date.away && !days.contains { $0.0 <= date.startDate && date.startDate <= $0.1 }
+        }) { min(max(0, scale.first.days(to: $0.startDate) / 7), scale.weeks - 1) }
         return ZStack(alignment: .topLeading) {
-            if off.isEmpty && plan.dates.isEmpty { Text("Nothing here yet").font(.caption).foregroundStyle(.tertiary).padding(.leading, 7).padding(.top, 3) }
+            if off.isEmpty && dates.isEmpty { Text("Nothing here yet").font(.caption).foregroundStyle(.tertiary).padding(.leading, 7).padding(.top, 3) }
+            ForEach(others.keys.sorted(), id: \.self) { week in
+                let words = others[week]!.map { "\($0.title), \(YearText.span($0.startDate, $0.endDate))" }
+                Circle().fill(.tertiary).frame(width: 4, height: 4)
+                    .frame(width: scale.week, height: 20)
+                    .contentShape(Rectangle())
+                    .help(words.joined(separator: "\n"))
+                    .offset(x: CGFloat(week) * scale.week)
+                    .accessibilityElement()
+                    .accessibilityLabel(words.joined(separator: "; "))
+            }
             ForEach(off) { item in
                 mark(item.title, "sun.max.fill", from: item.startDate!, to: item.endDate ?? item.startDate!, scale, tint: .teal)
             }
-            ForEach(plan.dates) { date in
-                if date.away {
-                    mark(date.title, "suitcase.fill", from: date.startDate, to: date.endDate, scale, tint: .teal)
-                } else {
-                    Circle().fill(.secondary).frame(width: 5, height: 5)
-                        .help("\(date.title), \(YearText.span(date.startDate, date.endDate))")
-                        .offset(x: scale.x(date.startDate), y: 8)
-                        .accessibilityElement()
-                        .accessibilityLabel("\(date.title), \(YearText.span(date.startDate, date.endDate))")
-                }
+            ForEach(away) { date in
+                mark(date.title, "suitcase.fill", from: date.startDate, to: date.endDate, scale, tint: .teal)
             }
         }
         .frame(width: scale.width, height: 20, alignment: .topLeading)

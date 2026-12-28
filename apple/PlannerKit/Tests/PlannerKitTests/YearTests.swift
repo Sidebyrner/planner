@@ -66,6 +66,30 @@ final class YearTests: XCTestCase {
         XCTAssertLessThanOrEqual(view.standOut.count, 3)
     }
 
+    func testADateInSeveralCalendarsIsShownOnce() throws {
+        func date(_ id: String, _ title: String, _ start: String, _ end: String? = nil, away: Bool = false, counts: String? = nil) -> YearDate {
+            var d = view.dates[0]
+            (d.id, d.title, d.startDate, d.endDate, d.away, d.counts) = (id, title, LocalDay(start), LocalDay(end ?? start), away, counts)
+            return d
+        }
+        var view = try sample().view
+        view.dates = [
+            date("a1", "New Year’s Day", "2027-01-01"), date("b1", "New Year's Day", "2027-01-01"), date("c1", "NEW YEARS DAY", "2027-01-01"),
+            date("a2", "New Year’s Day", "2027-12-31"),
+            date("a3", "Lake cabin", "2027-07-02", "2027-07-05"), date("b3", "Lake Cabin", "2027-07-02", "2027-07-05", away: true),
+            date("a4", "Lake cabin", "2027-07-02", "2027-07-04"),
+            date("a5", "🎉", "2027-05-01"), date("b5", "🎂", "2027-05-01"),
+            date("a6", "Bin day", "2027-05-03", counts: "hide"),
+        ]
+        XCTAssertEqual(view.calendarDates().map(\.id), ["a1", "a2", "b3", "a4", "a5", "b5"], "the copy that takes days off wins")
+        XCTAssertEqual(view.calendarDates(from: LocalDay("2027-07-05"), to: LocalDay("2027-07-11")).map(\.id), ["b3"])
+
+        // Time off you put on the calendar comes back as a date too.
+        let rest = try XCTUnwrap(view.items.first { $0.kind == .off && $0.status == .thisYear })
+        view.dates = [date("own", rest.title, try XCTUnwrap(rest.startDate).text, rest.endDate?.text, away: true)]
+        XCTAssertEqual(view.calendarDates(), [])
+    }
+
     func testAnUnknownKindOrColourDoesNotLoseTheYear() throws {
         var json = try String(contentsOf: Self.fixture, encoding: .utf8)
         json = json.replacingOccurrences(of: #""kind": "habit""#, with: #""kind": "ritual""#).replacingOccurrences(of: #""color": "rose""#, with: #""color": "tartan""#)

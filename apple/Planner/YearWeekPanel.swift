@@ -215,7 +215,7 @@ extension YearPlan {
             case .habit, .other: break
             }
         }
-        for date in dates {
+        for date in calendarDates(from: from, to: to) {
             add("date-\(date.id)", date.title, "\(date.title), \(YearText.span(date.startDate, date.endDate))", date.away ? "suitcase" : "calendar", date.startDate, date.endDate, away: date.away)
         }
         return out.sorted { ($0.away ? 0 : 1, $0.from, $0.id) < ($1.away ? 0 : 1, $1.from, $1.id) }

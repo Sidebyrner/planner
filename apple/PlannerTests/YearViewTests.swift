@@ -14,6 +14,24 @@ enum SampleYear {
             .appending(path: "PlannerKit/Tests/PlannerKitTests/Fixtures/year-2027.json")
         return try PlannerJSON.decoder().decode(File.self, from: Data(contentsOf: url))
     }
+
+    /// The same public holidays in three calendars, two of them spelled a little differently.
+    static func crowdedCalendar(_ dates: [YearDate]) -> [YearDate] {
+        let holidays = [
+            ("2026-12-31", "New Year’s Eve"), ("2027-01-01", "New Year’s Day"), ("2027-02-14", "Valentine’s Day"), ("2027-03-17", "St Patrick’s Day"),
+            ("2027-03-28", "Easter Sunday"), ("2027-04-01", "April Fool’s Day"), ("2027-04-22", "Earth Day"), ("2027-05-09", "Mother’s Day"),
+            ("2027-06-20", "Father’s Day"), ("2027-06-21", "First day of summer"), ("2027-09-06", "Labour Day"), ("2027-10-31", "Halloween"),
+            ("2027-11-01", "All Saints’ Day"), ("2027-11-25", "Thanksgiving"), ("2027-12-24", "Christmas Eve"), ("2027-12-25", "Christmas Day"),
+        ]
+        return dates + (0..<3).flatMap { copy in
+            holidays.map { day, title in
+                var date = dates[0]
+                (date.id, date.title) = ("\(copy)-\(day)", copy == 0 ? title : title.replacingOccurrences(of: "’", with: "'"))
+                (date.startDate, date.endDate, date.away) = (LocalDay(day), LocalDay(day), false)
+                return date
+            }
+        }
+    }
 }
 
 /// A server that answers from closures, holding on to what it was sent.
@@ -239,6 +257,9 @@ final class YearModelTests: XCTestCase {
         XCTAssertEqual(march.first?.words, "Lisbon with Sam, 6 to 13 March")
         XCTAssertEqual(march.first?.away, true)
         XCTAssertEqual(YearText.week(LocalDay("2026-12-28")), "28 December to 3 January")
+        plan.dates = SampleYear.crowdedCalendar(plan.dates)
+        let newYear = plan.happening(from: LocalDay("2026-12-28"), to: LocalDay("2027-01-03"))
+        XCTAssertEqual(newYear.map(\.title), ["New Year’s Eve", "New Year’s Day"], "in three calendars, shown once")
         XCTAssertEqual(YearText.hours(1770), "29.5 h")
     }
 }
@@ -299,6 +320,11 @@ final class YearGalleryTests: XCTestCase {
         }
         try save(image(page(.year, week: trip, brush: .push), CGSize(width: 700, height: 1250), dark: false), "year-narrow")
 
+        var crowded: YearPlan = plan
+        crowded.dates = SampleYear.crowdedCalendar(plan.dates)
+        model.year.show(crowded)
+        for dark in [false, true] { try save(image(page(.year, week: 0), CGSize(width: 1180, height: 800), dark: dark), "year-crowded-\(dark ? "dark" : "light")") }
+
         var fresh: YearPlan = plan
         fresh.started = false
         fresh.items = []
@@ -313,6 +339,7 @@ final class YearGalleryTests: XCTestCase {
     /// Eight areas at their widest, redrawn as a stroke moves: it should keep up with the pointer.
     func testPaintingKeepsUpWithThePointer() throws {
         var big: YearPlan = plan
+        big.dates = (0..<3).reduce(plan.dates) { dates, _ in SampleYear.crowdedCalendar(dates) }
         for n in 0..<4 {
             var area = plan.areas[n % plan.areas.count]
             area.id = "extra-\(n)"
