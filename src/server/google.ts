@@ -202,6 +202,42 @@ export class GoogleCalendar extends GoogleAccount {
     }
   }
 
+  /**
+   * All-day events and ones a day or longer between two local days, for the year plan. Read on
+   * their own so a year of shifts never joins the 60-day mirror. A weekly all-day note (bin day)
+   * isn't a date worth planning around, so anything that repeats often is left out.
+   */
+  async pullDates(from: string, to: string): Promise<{ id: string; title: string; startDate: string; endDate: string }[]> {
+    const zone = this.store.getSettings().timezone;
+    const found: { id: string; title: string; startDate: string; endDate: string; series: string | null }[] = [];
+    let pageToken: string | undefined;
+    do {
+      const params = new URLSearchParams({
+        timeMin: DateTime.fromISO(from, { zone }).toUTC().toISO()!,
+        timeMax: DateTime.fromISO(to, { zone }).plus({ days: 1 }).toUTC().toISO()!,
+        singleEvents: 'true',
+        maxResults: '2500',
+        fields: 'nextPageToken,items(id,status,summary,start,end,recurringEventId)',
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+      const page = await this.api('GET', `/calendars/${CALENDAR}/events?${params}`);
+      for (const g of page.items ?? []) {
+        if (g.status === 'cancelled' || !g.start || !g.end) continue;
+        const allDay = !!g.start.date;
+        const start = DateTime.fromISO(g.start.date ?? g.start.dateTime, { zone });
+        const end = DateTime.fromISO(g.end.date ?? g.end.dateTime, { zone });
+        if (!allDay && end.toMillis() - start.toMillis() < DAY) continue;
+        // Google's all-day end is the day after the last one.
+        const last = allDay ? end.minus({ days: 1 }) : end;
+        found.push({ id: g.id, title: g.summary || '(no title)', startDate: start.toISODate()!, endDate: (last < start ? start : last).toISODate()!, series: g.recurringEventId ?? null });
+      }
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+    const times = new Map<string, number>();
+    for (const f of found) if (f.series) times.set(f.series, (times.get(f.series) ?? 0) + 1);
+    return found.filter((f) => !f.series || times.get(f.series)! <= 3).map(({ series: _s, ...d }) => d);
+  }
+
   /** Mirror Google into the local table for a rolling window around today. */
   async pull(now = new Date()): Promise<{ upserted: number; removed: number }> {
     const zone = this.store.getSettings().timezone;

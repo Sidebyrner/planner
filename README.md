@@ -86,7 +86,7 @@ Claude Code:
 claude mcp add --transport http planner https://YOUR-APP.fly.dev/mcp --header "Authorization: Bearer YOUR_MCP_TOKEN"
 ```
 
-Tools: `get_agenda`, `get_now`, `list_tasks`, `create_task`, `update_task`, `delete_task`, `set_checklist`, `check_item`, `get_task`, `add_task_note`, `list_waiting`, `list_projects`, `create_project`, `update_project`, `get_project`, `add_project_entry`, `list_project_entries`, `delete_project`, `plan_week`, `weekly_review`, `get_insights`, `list_events`, `create_event`, `update_event`, `delete_event`, `ignore_event`, `find_free_slots`, `propose_schedule`, `apply_schedule`, `auto_schedule`, `make_room`, `reschedule_missed`, `capture`, `get_settings`, `update_settings`, `mark_block`, and with Gmail connected `list_inbox`, `read_email_thread`, `reply_to_email` (sends real email), `archive_email`, `email_to_task`. Prompts: `plan_my_day`, `weekly_review`, `triage_inbox`.
+Tools: `get_agenda`, `get_now`, `list_tasks`, `create_task`, `update_task`, `delete_task`, `set_checklist`, `check_item`, `get_task`, `add_task_note`, `list_waiting`, `list_projects`, `create_project`, `update_project`, `get_project`, `add_project_entry`, `list_project_entries`, `delete_project`, `plan_week`, `weekly_review`, `get_insights`, `list_events`, `create_event`, `update_event`, `delete_event`, `ignore_event`, `find_free_slots`, `propose_schedule`, `apply_schedule`, `auto_schedule`, `make_room`, `reschedule_missed`, `capture`, `get_settings`, `update_settings`, `mark_block`, `get_year`, `save_year`, and with Gmail connected `list_inbox`, `read_email_thread`, `reply_to_email` (sends real email), `archive_email`, `email_to_task`. Prompts: `plan_my_day`, `plan_my_year`, `weekly_review`, `triage_inbox`.
 
 Besides `MCP_TOKEN`, you can make agent tokens in the web app's Settings › Access, each read-and-change or **read only** (a read-only token only sees the tools that change nothing). Each token, device and connector can be revoked there, and each is limited to 300 requests a minute.
 
@@ -97,6 +97,27 @@ For a regular check-in against one project, `list_tasks` takes `compact: true` (
 Then ask things like "what's on my plate today?", "add a 2-hour task to draft the winter menu, due Tuesday, and find time for it", or "I'm out Thursday afternoon, move my blocks".
 
 claude.ai and the Claude apps can also connect through OAuth: add `<public address>/mcp` as a custom connector with no header, and Planner shows a page asking for your app password and whether the connector may change things or only read. The sign-in and token addresses Planner gives the connector are built from `MCP_PUBLIC_URL` (or `PUBLIC_URL` when that's unset), so set `MCP_PUBLIC_URL` when the address agents reach `/mcp` at isn't `PUBLIC_URL`, for example a public Tailscale Funnel address next to a tailnet-only app. `/oauth/*` and `/.well-known/oauth-*` must be reachable at that address too.
+
+## Plan My Year
+
+A guided way to plan a whole year, one easy question at a time. Ask Claude to "plan my year" with Planner connected. You can stop after any answer and carry on days later; every answer is saved as you give it.
+
+- **What you end up with:** the parts of life your year covers and a pace for each (Off, Slow, Steady or Push, week by week), up to three goals, time off, room for one big challenge, six small adventures and four habits, and one small first step booked this week.
+- **It works without an AI.** The questions, the suggestions and the first draft all come from Planner's own rules (`src/server/yearSteps.ts` and `yearDraft.ts`). Claude reads the same questions and saves through the same rules. Every suggestion says which answer or calendar date it came from.
+- **Limits are real and have slack** (`src/server/yearLimits.ts`). Open time is your waking hours minus shifts, events and days off. A shift counts even if you've set Planner to ignore it so short tasks fit inside. Everyday tasks come out of that, and half of what's left stays empty. No more than two areas are on Push at once. You can change all of these. When something doesn't fit, Planner says so and offers to make it smaller, finish it later or let it go.
+- **Nothing goes on your calendar without a yes.** Only booking a first step or adding time off creates events, and both need `onCalendar: true`.
+- **On an ordinary day** `get_agenda` carries one line, such as "Today is for: Raised beds · 1 h at 7 PM." Link a task to a goal with `goal` on `create_task` or `update_task`; the scheduler then uses your waking hours and stays inside that area's pace. Due dates still come first.
+
+| Route | Does |
+|---|---|
+| `GET /api/year/:year` | The whole plan, the next question, and the limits |
+| `GET /api/year/:year/question?key=` | One question again, for going back to a skipped one |
+| `POST /api/year/:year/changes` | `{ changes, sentAt? }`: small changes, each saved or explained on its own. Safe to send twice; the newest answer to a question wins |
+| `POST /api/year/:year/draft` | `{ lighter }` for a lighter pace, or `{ check: { hours, … } }` for "would this fit?". Saves nothing |
+| `PUT /api/year/:year/dates` | All-day and multi-day events, from the device that syncs your calendar. With Google connected, Planner reads them itself once a day |
+| `POST /api/year/cards/:id` | `book`, `move` or `skip` today's suggested step |
+
+`/api/state` only gains a small `year` (today's line, one card, the week's focus and goal names), and the plan is part of every export and backup.
 
 ## Works with Chalk
 
@@ -257,6 +278,10 @@ To connect Claude by signing in instead (OAuth, with a choice of full or read-on
 src/shared/types.ts     shapes shared by server and UI
 src/server/store.ts     SQLite (node:sqlite) tables for tasks, events, settings
 src/server/scheduler.ts free-time search and block proposals (pure functions)
+src/server/year.ts      Plan My Year: saving, resuming, today's line and booking
+src/server/yearSteps.ts its questions, in order, and how to ask them
+src/server/yearDraft.ts its first draft and suggestions, each with a reason
+src/server/yearLimits.ts how much a year can hold (pure functions)
 src/server/capture.ts   plain-language line -> task or event
 src/server/google.ts    OAuth and two-way Google Calendar sync
 src/server/device.ts    calendar mirror and block changes from the iOS/macOS apps

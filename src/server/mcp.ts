@@ -11,6 +11,9 @@ import { Inbox } from './inbox.js';
 import { ContactSchema, LabelsSchema, LinksSchema, RecurrenceSchema, SettingsPatch } from './api.js';
 import { remainingMinutes, workRanges } from './scheduler.js';
 import { cleanLabels } from './store.js';
+import { YearChange, type YearPlans } from './year.js';
+import { spanWords } from './yearDraft.js';
+import { YEAR_GUIDE } from './yearSteps.js';
 
 const when = z.string().describe('ISO 8601 timestamp with offset, e.g. 2026-11-24T14:00:00-05:00');
 const ifVersion = z
@@ -49,6 +52,66 @@ const taskExtras = {
     'Areas inside a project, e.g. ["gbp", "social"]; lower-cased. Replaces the whole list. "watch" marks something to keep an eye on.',
   ),
 };
+
+const goalRef = z.string().max(200).describe('The year goal this is for (see get_year): its id or title. It then uses the year plan\'s hours and shows what the day is for.');
+
+/** The year plan as a conversation needs it: the next question first, then a compact picture. */
+function yearBrief(year: ReturnType<YearPlans['view']>, opts: { weeks?: boolean } = {}) {
+  const names = new Map(year.areas.map((a) => [a.id, a.name]));
+  const level = ['Off', 'Slow', 'Steady', 'Push'];
+  /** "from 28 December: Steady; from 1 March: Push" beats 53 numbers. */
+  const runs = (levels: number[]) =>
+    levels.flatMap((l, i) => (i && levels[i - 1] === l ? [] : [`from ${spanWords(year.weeks[i].weekStart, year.weeks[i].weekStart)}: ${level[l]}`])).join('; ');
+  const item = (i: (typeof year.items)[number]) => {
+    const fit = year.goalFits.find((f) => f.id === i.id);
+    return {
+      id: i.id, type: i.kind, title: i.title,
+      ...(i.areaId ? { area: names.get(i.areaId) ?? null, areaId: i.areaId } : {}),
+      ...(i.why ? { why: i.why } : {}),
+      ...(i.finishLine ? { finishLine: i.finishLine } : {}),
+      ...(i.startDate ? { startDate: i.startDate, endDate: i.endDate } : {}),
+      ...(i.neededMin ? { guessedHours: hours(i.neededMin) } : {}),
+      ...(fit ? { fits: fit.fits, needsHours: Math.round(fit.needMin / 60), hasHours: Math.round(fit.haveMin / 60) } : {}),
+      ...(i.firstStep ? { firstStep: i.firstStep } : {}),
+      ...(i.eventId ? { onCalendar: true } : {}),
+    };
+  };
+  const by = (status: string) => year.items.filter((i) => i.status === status).map(item);
+  return {
+    year: year.year,
+    started: year.started,
+    ...(year.welcomeBack ? { welcomeBack: year.welcomeBack } : {}),
+    stop: year.stop,
+    next: year.next,
+    minutesLeft: year.minutesLeft,
+    finished: year.finished,
+    skippedQuestions: year.skipped,
+    standOut: year.standOut,
+    ...(year.ask ? { ask: year.ask } : {}),
+    summary: year.summary,
+    limits: {
+      areasOnPushAtOnce: year.plan.maxPush, leaveEmptyPercent: year.plan.leaveEmptyPct, wakingHours: `${year.plan.wakingStart} to ${year.plan.wakingEnd}`, usualWeek: year.room.usualWeek,
+      openHoursAWeek: year.room.openHours, everydayTaskHours: year.room.everydayHours, yearHoursAWeek: year.room.yearHours, workTakes: year.room.workTakes,
+    },
+    areas: year.areas.map((a) => ({ id: a.id, name: a.name, steadyHours: hours(a.steadyMin), pace: runs(year.pace[a.id].levels) })),
+    thisYear: by('this_year'),
+    ideas: by('idea'),
+    maybe: by('maybe'),
+    later: by('later'),
+    notThisYear: by('not_this_year').map((i) => ({ id: i.id, title: i.title })),
+    done: by('done').map((i) => ({ id: i.id, title: i.title })),
+    lookBack: Object.fromEntries(year.answers.filter((a) => ['energy', 'drain', 'more'].includes(a.key) && !a.skipped).map((a) => [a.key, a.value])),
+    dates: year.dates.filter((d) => d.counts !== 'hide').slice(0, 40).map((d) => ({ id: d.id, title: d.title, when: spanWords(d.startDate, d.endDate), away: d.away })),
+    ...(opts.weeks
+      ? {
+          weeks: year.weeks.map((w) => ({
+            weekStart: w.weekStart, hoursForYear: hours(w.yearMin), hoursAsked: hours(w.askedMin), fits: w.fits, ...(w.note ? { note: w.note } : {}), ...(w.daysOff ? { daysOff: w.daysOff } : {}), basis: w.basis,
+          })),
+          weekNotes: year.weekNotes,
+        }
+      : {}),
+  };
+}
 
 const hours = (minutes: number) => Math.round((minutes / 60) * 10) / 10;
 const minutesOf = (e: Pick<CalEvent, 'startAt' | 'endAt'>) => (Date.parse(e.endAt) - Date.parse(e.startAt)) / 60000;
@@ -135,6 +198,12 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
     return [...people.values()].sort((a, b) => b.overdue.length - a.overdue.length || a.person.localeCompare(b.person));
   };
 
+  /** One short line from the year plan; nothing at all when there isn't one. */
+  const yearLine = () => {
+    const line = planner.year.line();
+    return line ? { year: line } : {};
+  };
+
   const openTaskView = (t: Task, future: CalEvent[], now: number, projects: Map<string, Project>) => {
     const blocks = future.filter((e) => e.taskId === t.id || e.taskIds.includes(t.id));
     return {
@@ -156,7 +225,7 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
         'One day at a glance: the events on that day, open tasks grouped by project (with how much of each is still ' +
         'unscheduled), overdue tasks, follow-ups that are due, the user\'s timezone and working hours, and the current time. ' +
         'toReview lists finished task blocks nobody has marked done or missed (see mark_block); calendarSources says where ' +
-        'the calendar comes from and when it last synced. Start here.',
+        'the calendar comes from and when it last synced; year says what today is for in the year plan, if there is one. Start here.',
       inputSchema: { date: z.string().optional().describe('YYYY-MM-DD in the user\'s timezone. Defaults to today.') },
       annotations: { readOnlyHint: true },
     },
@@ -185,6 +254,7 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
         followUps: open.filter((t) => t.waitingOn).map((t) => ({ id: t.id, title: t.title, waitingOn: t.waitingOn })),
         toReview: planner.blocksToReview().map((e) => ({ id: e.id, title: e.title, startAt: e.startAt, endAt: e.endAt })),
         calendarSources: planner.calendarSources(),
+        ...yearLine(),
       };
     }),
   );
@@ -292,12 +362,14 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
         checklist: z.array(z.string().min(1)).max(100).optional().describe('Steps, in order.'),
         waitingOn: z.string().min(1).optional(),
         followUpAt: when.optional().describe('When to chase a waiting task. Default: in two days.'),
+        goal: goalRef.optional(),
         ...taskExtras,
       },
     },
-    tool(({ project, checklist, ...args }) =>
+    tool(({ project, checklist, goal, ...args }) =>
       planner.createTask({
         ...args,
+        ...(goal ? { goalId: planner.year.resolveGoal(goal).id } : {}),
         projectId: projectId(project),
         ...(checklist ? { checklist: checklist.map((text) => ({ id: randomUUID(), text, done: false })) } : {}),
         ...(args.waitingOn ? { status: 'waiting' as const } : {}),
@@ -325,12 +397,21 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
         project: projectRef.nullable().optional(),
         waitingOn: z.string().nullable().optional(),
         followUpAt: when.nullable().optional(),
+        goal: goalRef.nullable().optional(),
         ...taskExtras,
         ifVersion,
       },
     },
-    tool(({ id, project, ifVersion, ...patch }) =>
-      planner.updateTask(id, { ...patch, ...(project !== undefined ? { projectId: projectId(project) } : {}) }, { ifVersion }),
+    tool(({ id, project, goal, ifVersion, ...patch }) =>
+      planner.updateTask(
+        id,
+        {
+          ...patch,
+          ...(project !== undefined ? { projectId: projectId(project) } : {}),
+          ...(goal !== undefined ? { goalId: goal ? planner.year.resolveGoal(goal).id : null } : {}),
+        },
+        { ifVersion },
+      ),
     ),
   );
 
@@ -671,7 +752,8 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
         'The week so far (from Monday in the user\'s timezone) by project: tasks finished, hours booked, plus what is overdue, ' +
         'which follow-ups are due, and open tasks with no time booked. followUpsByPerson groups everything waiting on ' +
         'someone, with how many days each follow-up is past and the contact to reach them. someday counts parked ' +
-        'tasks; watching lists the parked ones labelled "watch".',
+        'tasks; watching lists the parked ones labelled "watch". year is this week in the year plan, if there is one; when ' +
+        'it carries an ask, put that question to the user once and record it with save_year (kind "asked").',
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
@@ -704,6 +786,7 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
       const open = tasks.filter((t) => t.status === 'todo');
       return {
         weekStart,
+        ...yearLine(),
         byProject,
         overdue: open.filter((t) => t.dueAt && Date.parse(t.dueAt) < now).map((t) => ({ id: t.id, title: t.title, dueAt: t.dueAt })),
         followUpsDue: open.filter((t) => t.waitingOn).map((t) => ({ id: t.id, title: t.title, waitingOn: t.waitingOn })),
@@ -1071,6 +1154,67 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
     }),
   );
 
+  // ---- Plan My Year
+
+  server.registerTool(
+    'get_year',
+    {
+      title: 'Get the year plan',
+      description:
+        'Plan My Year: the user\'s plan for a whole year, and the ONE question to ask next. Call this first when they want to ' +
+        'plan, look at or change their year, and follow the guide it returns: ask only `next`, offer its suggestions with ' +
+        'their reasons, wait, save with save_year. It resumes wherever they stopped, in the app or here. Also returns goals, ' +
+        'areas with their pace, time off, dates already on the calendar and the limits. All hours come from here; never ' +
+        'work out your own. question: go back to one question by key (skippedQuestions lists them). lighter (0 to 2) drafts ' +
+        'a lighter pace, and check says whether a goal would fit and what to do if not; neither saves anything.',
+      inputSchema: {
+        year: z.number().int().optional().describe('Defaults to the plan under way, or next year from October.'),
+        question: z.string().max(100).optional(),
+        lighter: z.number().int().min(0).max(2).optional(),
+        check: z
+          .object({
+            title: z.string().max(200).optional(), hours: z.number().min(0.5).max(2000).describe('Their own guess; Planner adds for how long things really take.'), areaId: z.string().optional(),
+            startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+          })
+          .optional(),
+        weeks: z.boolean().optional().describe('Add every week\'s hours and whether it fits.'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    tool(async ({ year, question, lighter, check, weeks }) => {
+      const y = year ?? planner.year.defaultYear();
+      if (question) return { year: y, question: planner.year.question(y, question), guide: YEAR_GUIDE };
+      if (check) return { year: y, check: planner.year.check(y, check) };
+      await planner.year.refreshDates(y).catch(() => {});
+      return { guide: YEAR_GUIDE, ...yearBrief(planner.year.view(y, new Date(), { lighter }), { weeks }) };
+    }),
+  );
+
+  server.registerTool(
+    'save_year',
+    {
+      title: 'Save to the year plan',
+      description:
+        'Save what the user just said or agreed to in their year plan, one answer at a time as you go. Never save a ' +
+        'suggestion or a draft they haven\'t agreed to. For a question from get_year send {kind: "answer", key, value} with ' +
+        'the value it asks for, or {kind: "answer", key, skipped: true} when they pass. The other kinds edit the plan ' +
+        'directly. Each change is saved or explained on its own, and sending one twice is safe. Nothing goes on the ' +
+        'calendar without onCalendar: true, which means they said yes to exactly that. If a result has a warning, tell them ' +
+        'plainly and offer its choices. Returns the next question.',
+      inputSchema: {
+        year: z.number().int().optional().describe('The same year get_year returned.'),
+        changes: z.array(YearChange).min(1).max(100),
+      },
+      annotations: { idempotentHint: true, destructiveHint: false },
+    },
+    tool(async ({ year, changes }) => {
+      const y = year ?? planner.year.defaultYear();
+      const results = await planner.year.applyChanges(y, changes, { source: 'claude' });
+      const view = planner.year.view(y);
+      return { year: y, results, stop: view.stop, next: view.next, minutesLeft: view.minutesLeft, finished: view.finished, standOut: view.standOut, summary: view.summary };
+    }),
+  );
+
   // ---- Prompts: ready-made conversations in clients that list them.
 
   server.registerPrompt(
@@ -1094,6 +1238,26 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
   );
 
   server.registerPrompt(
+    'plan_my_year',
+    {
+      title: 'Plan my year',
+      description: 'One easy question at a time, until there\'s a rough year. Stop and carry on whenever you like.',
+      argsSchema: { year: z.string().regex(/^\d{4}$/).optional().describe('Which year. Default: the one under way, or the next.') },
+    },
+    ({ year }) => ({
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text: `Help me plan my year${year ? ` ${year}` : ''} in Planner. Call get_year${year ? ` with year ${year}` : ''} and carry on from where I stopped.\n\n${YEAR_GUIDE.map((g) => `- ${g}`).join('\n')}`,
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
     'weekly_review',
     { title: 'Weekly review', description: 'How the week went, what slipped, and next week\'s plan.' },
     () => ({
@@ -1106,7 +1270,8 @@ export function buildMcpServer(planner: Planner, opts: { readOnly?: boolean } = 
               'Run my weekly review in Planner. Call get_insights and weekly_review and tell me in a few lines how the ' +
               'week went, including any project whose tasks take much longer than I estimate. List overdue tasks and ' +
               'ask what to do with each (reschedule, move the date, drop). Then check list_waiting for people to chase. ' +
-              'Finally offer plan_week for next week.',
+              'If there is a year plan, ask what next week is for (one goal, or a quiet week) and whether it should be lighter, ' +
+              'as planned or heavier, and save it with save_year. Finally offer plan_week for next week.',
           },
         },
       ],

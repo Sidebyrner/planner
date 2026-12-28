@@ -96,7 +96,7 @@ describe('export and import', () => {
     const data = JSON.parse(JSON.stringify(exportData(a.store)));
 
     const b = makeApp().planner;
-    expect(importData(b.store, data)).toEqual({ projects: 1, tasks: 1, events: 1, task_notes: 1, project_entries: 1 });
+    expect(importData(b.store, data)).toMatchObject({ projects: 1, tasks: 1, events: 1, task_notes: 1, project_entries: 1 });
     expect(b.store.getTask(task.id)).toEqual(a.store.getTask(task.id));
     expect(b.store.getEvent(event.id)).toEqual(a.store.getEvent(event.id));
     expect(b.store.getProject(project.id)).toEqual(a.store.getProject(project.id));

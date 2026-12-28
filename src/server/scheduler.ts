@@ -20,7 +20,7 @@ export function batchTitle(count: number): string {
 
 const isBlock = (e: CalEvent) => !!e.taskId || e.taskIds.length > 0;
 
-interface Interval {
+export interface Interval {
   start: number;
   end: number;
 }
@@ -36,7 +36,7 @@ function snapUp(ms: number): number {
 }
 
 /** Merge overlapping or touching intervals. */
-function union(intervals: Interval[]): Interval[] {
+export function union(intervals: Interval[]): Interval[] {
   const sorted = [...intervals].sort((a, b) => a.start - b.start);
   const out: Interval[] = [];
   for (const i of sorted) {
@@ -112,7 +112,7 @@ export function busyMatcher(settings: Pick<Settings, 'busyMatch'> | undefined): 
   };
 }
 
-function subtract(windows: Interval[], busy: Interval[]): Interval[] {
+export function subtract(windows: Interval[], busy: Interval[]): Interval[] {
   const sorted = [...busy].sort((a, b) => a.start - b.start);
   const out: Interval[] = [];
   for (const w of windows) {
@@ -129,7 +129,7 @@ function subtract(windows: Interval[], busy: Interval[]): Interval[] {
   return out;
 }
 
-function busyFrom(
+export function busyFrom(
   events: CalEvent[],
   settings?: Pick<Settings, 'bufferMin' | 'bufferMinEventMin' | 'busyMatch'> & Partial<IgnoreSettings>,
 ): Interval[] {
@@ -150,6 +150,22 @@ function busyFrom(
       return padded ? { start: start - pad, end: end + pad } : { start, end };
     });
 }
+
+/** An event this long is a shift, or as good as one. */
+export const SHIFT_MIN = 4 * 60;
+
+/**
+ * Shifts and other long events, even ones ignored or marked free in Planner. Those settings let
+ * short tasks go inside a shift; they don't turn it into free time for a year goal. An event the
+ * calendar itself shows as free (a festival you follow) still doesn't count.
+ */
+export function shiftTimes(events: CalEvent[], settings: Settings): Interval[] {
+  const long = events.filter((e) => !e.allDay && !isBlock(e) && !e.calendarFree && Date.parse(e.endAt) - Date.parse(e.startAt) >= SHIFT_MIN * MIN);
+  return busyFrom(long.map((e) => ({ ...e, ignored: false, free: false })), { ...settings, ignoreMatch: [], ignoredSeries: [], freeSeries: [] });
+}
+
+/** What the year plan counts as taken: everything busy, and every shift. */
+export const yearBusy = (events: CalEvent[], settings: Settings): Interval[] => union([...busyFrom(events, settings), ...shiftTimes(events, settings)]);
 
 function snapped(intervals: Interval[]): Interval[] {
   return intervals
@@ -227,16 +243,33 @@ function single(task: Task, remaining: number): Work {
   };
 }
 
+/**
+ * What the year plan adds to scheduling (see YearPlans.scheduling). Only tasks linked to a year
+ * goal get its hours and its limits; everyone else's only change is that rest days stay free.
+ */
+export interface YearScheduling {
+  /** Waking hours, for goal work whose project has no hours of its own. Shifts are taken out of them. */
+  hours: TimeWindow[];
+  areaOf: (goalId: string) => string | null;
+  areaName: (areaId: string) => string;
+  /** Minutes each area still has, by "area|Monday". A week that isn't there isn't limited. */
+  left: Map<string, number>;
+  /** Time off in the year plan: nothing is booked, unless it's pinned there. */
+  restDays: Set<string>;
+  /** Trips too: no goal work. */
+  awayDays: Set<string>;
+}
+
 /** Tasks with their own rules don't go in a shared Quick block. */
 const batchable = (t: Task) => !t.pinnedAt && !t.afterTaskId && !t.noSplit;
 
 /** Group short tasks of the same project into batches of up to MAX_BATCH_MIN. */
-function buildWork(items: { task: Task; remaining: number }[], batch: boolean): Work[] {
+function buildWork(items: { task: Task; remaining: number }[], batch: boolean, alone: (t: Task) => boolean): Work[] {
   if (!batch) return items.map((i) => single(i.task, i.remaining));
   const work: Work[] = [];
   const quick = new Map<string, { task: Task; remaining: number }[]>();
   for (const i of items) {
-    if (i.remaining > QUICK_TASK_MIN || !batchable(i.task)) {
+    if (i.remaining > QUICK_TASK_MIN || !batchable(i.task) || alone(i.task)) {
       work.push(single(i.task, i.remaining));
       continue;
     }
@@ -300,8 +333,12 @@ export function proposeSchedule(input: {
    * and isn't due by then is left for later, counted in `deferred`, not listed as unscheduled.
    */
   until?: Date;
+  /** The year plan, if there is one: hours and limits for goal work, and rest days. */
+  year?: YearScheduling;
 }): ScheduleProposal {
   const { settings, events } = input;
+  // Placing blocks counts down a copy of what's left, never the caller's.
+  const year = input.year && { ...input.year, left: new Map(input.year.left) };
   const now = (input.now ?? new Date()).getTime();
   const fullHorizon = now + settings.horizonDays * 24 * 60 * MIN;
   const until = input.until ? Math.max(now, input.until.getTime()) : null;
@@ -377,7 +414,7 @@ export function proposeSchedule(input: {
 
   // Work that something else waits on is as urgent as the most urgent thing waiting on it.
   const rest = items.filter((i) => !pinnedIds.has(i.task.id));
-  const queueRaw = buildWork(rest, input.batch ?? true);
+  const queueRaw = buildWork(rest, input.batch ?? true, (t) => !!year && !!t.goalId);
   const workOf = new Map<string, Work>();
   for (const w of queueRaw) for (const t of w.tasks) workOf.set(t.id, w);
   for (const w of queueRaw) {
@@ -444,12 +481,33 @@ export function proposeSchedule(input: {
   };
 
   const minutesIn = (s: Interval) => Math.floor((s.end - s.start) / MIN);
-  const breaks = breakTimes(settings, now, horizon);
+  const dayTimes = (days: Set<string>): Interval[] =>
+    [...days].map((d) => ({ start: DateTime.fromISO(d, { zone }).toMillis(), end: DateTime.fromISO(d, { zone }).plus({ days: 1 }).toMillis() })).filter((i) => i.end > now && i.start < horizon);
+  const breaks = [...breakTimes(settings, now, horizon), ...(year ? dayTimes(year.restDays) : [])];
+
+  // Work for a year goal may use waking hours, not on days away, and only as much as its area has left.
+  const waking = year ? subtract(windowsFrom(year.hours, zone, now, horizon), shiftTimes(events, settings)) : [];
+  const away = year ? dayTimes(year.awayDays) : [];
+  const forGoal = (plan: ReturnType<typeof planFor>, projectId: string | null) => {
+    const p = projectId ? projects.get(projectId) : undefined;
+    const own = plan.fallback !== null || !!p?.windowStrict;
+    return { primary: own ? plan.primary : waking, fallback: own && !p!.windowStrict ? waking : null, busy: [...plan.busy, ...away] };
+  };
+  const areaWeek = (area: string, ms: number) => `${area}|${DateTime.fromMillis(ms, { zone }).startOf('week').toISODate()}`;
+  /** Trim free stretches to what the area has left in each week. */
+  const withinPace = (free: Interval[], area: string): Interval[] =>
+    free
+      .map((s) => ({ start: s.start, end: Math.min(s.end, s.start + (year!.left.get(areaWeek(area, s.start)) ?? Infinity) * MIN) }))
+      .filter((s) => s.end - s.start >= SNAP_MIN * MIN);
 
   for (const w of queue) {
     const kind = (w.whole && w.tasks.length > 1) || w.remaining <= QUICK_TASK_MIN ? 'quick' : 'deep';
-    const plan = planFor(w.projectId, kind);
+    const goalId = year ? w.tasks[0].goalId : null;
+    const plan = goalId ? forGoal(planFor(w.projectId, kind), w.projectId) : planFor(w.projectId, kind);
     const due = w.due;
+    // A due date still comes first: only goal work without one waits for its area's turn.
+    const area = goalId ? year!.areaOf(goalId) : null;
+    let heldByPace = false;
     // Free stretches this work already has a block in, identified by where they end.
     const usedStretches = new Set<number>();
     const lead = w.tasks[0];
@@ -492,7 +550,9 @@ export function proposeSchedule(input: {
         const open = subtract(windows, [...plan.busy, ...breaks, ...placed])
           .map((s) => ({ start: Math.max(s.start, notBefore), end: s.end }))
           .filter((s) => s.end > s.start);
-        const free = withinCap(snapped(open));
+        const fits = withinCap(snapped(open));
+        const free = area && due === null ? withinPace(fits, area) : fits;
+        if (free.length < fits.length) heldByPace = true;
         const first = (reuse: boolean, need: number) => free.findIndex((s) => usedStretches.has(s.end) === reuse && minutesIn(s) >= need);
         const pick = (reuse: boolean) => {
           const whole = first(reuse, want);
@@ -527,6 +587,11 @@ export function proposeSchedule(input: {
       });
       placed.push({ start: slot.start, end });
       addUse(slot.start, end);
+      if (area) {
+        const key = areaWeek(area, slot.start);
+        const had = year!.left.get(key);
+        if (had !== undefined) year!.left.set(key, Math.max(0, had - (end - slot.start) / MIN));
+      }
       for (const t of w.tasks) lastEnd.set(t.id, Math.max(lastEnd.get(t.id) ?? 0, end));
       w.remaining -= Math.round((end - slot.start) / MIN);
       usedStretches.add(slot.end);
@@ -534,7 +599,8 @@ export function proposeSchedule(input: {
     if (w.remaining > 0) {
       for (const t of w.tasks) {
         const share = w.tasks.length > 1 ? remainingMinutes(t, events, now) : w.remaining;
-        unscheduled.push({ taskId: t.id, title: t.title, remainingMin: share });
+        const reason = heldByPace && area ? `Your year plan has no more time for ${year!.areaName(area)} by then. It can wait, or give that area more.` : undefined;
+        unscheduled.push({ taskId: t.id, title: t.title, remainingMin: share, ...(reason ? { reason } : {}) });
       }
     }
   }

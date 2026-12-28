@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { PROJECT_COLORS, type AppState } from '../shared/types.js';
 import { randomToken, type Auth, type Caller } from './auth.js';
 import { backupDatabase, type BackupConfig } from './backup.js';
-import { DeviceSync, syncDevice } from './device.js';
+import { checkBridge, DeviceSync, syncDevice } from './device.js';
 import { exportData, importData, type ExportData } from './export.js';
 import { Inbox } from './inbox.js';
 import type { Planner } from './planner.js';
@@ -64,6 +64,7 @@ const taskFields = {
   minChunkMin: z.number().int().min(15).max(480).nullable(),
   noSplit: z.boolean(),
   labels: LabelsSchema,
+  goalId: z.string().nullable(),
 };
 const TaskCreate = z.object(taskFields).partial().required({ title: true });
 export const EmailTask = z.object({
@@ -106,6 +107,7 @@ const projectFields = {
   hostMatch: z.string().trim().max(100).nullable(),
   links: LinksSchema,
   brief: z.string().max(10000),
+  areaId: z.string().nullable(),
 };
 const ProjectCreate = z.object(projectFields).partial().required({ name: true });
 const ProjectPatch = z.object(projectFields).partial();
@@ -249,6 +251,7 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
     gmail: planner.gmail?.status() ?? { configured: false, connected: false, lastCheckAt: null, error: null, canReply: false },
     google: planner.google.status(),
     routinesDone: planner.routinesDone(),
+    year: planner.year.today(),
   });
 
   // Read-only: syncing and resurfacing follow-ups happen in Planner.housekeeping, on a timer.
@@ -372,6 +375,53 @@ export function apiRouter(planner: Planner, auth: Auth, backup?: BackupConfig): 
 
   // New time for an urgent task, moving less urgent blocks out of its way (see Planner.makeRoom).
   r.post('/schedule/make-room', h((req) => planner.makeRoom(z.object({ taskId: z.string() }).parse(req.body).taskId)));
+
+  // ---- Plan My Year. The whole plan is only here, never in /state.
+
+  const yearOf = (req: Request) => z.coerce.number().int().parse(req.params.year);
+  const localDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+  r.get('/year/:year', h(async (req) => {
+    const year = yearOf(req);
+    // The first look at a year reads its dates; after that they're at most a day old.
+    await planner.year.refreshDates(year).catch(() => {});
+    return planner.year.view(year);
+  }));
+  r.get('/year/:year/question', h((req) => planner.year.question(yearOf(req), z.string().parse(req.query.key))));
+  // Small changes, each saved or explained on its own, and safe to send twice.
+  r.post('/year/:year/changes', h(async (req) => {
+    const { changes, sentAt } = z.object({ changes: z.array(z.unknown()).min(1).max(200), sentAt: z.string().optional() }).parse(req.body);
+    const year = yearOf(req);
+    const results = await planner.year.applyChanges(year, changes, { source: 'app', sentAt });
+    return { results, year: planner.year.view(year) };
+  }));
+  // A draft, or "would this fit?". Saves nothing.
+  r.post('/year/:year/draft', h((req) => {
+    const { lighter, check } = z
+      .object({
+        lighter: z.number().int().min(0).max(2).optional(),
+        check: z
+          .object({ title: z.string().max(200).optional(), hours: z.number().min(0.5).max(2000), areaId: z.string().nullable().optional(), startDate: localDay.optional(), endDate: localDay.optional() })
+          .optional(),
+      })
+      .parse(req.body ?? {});
+    return check ? planner.year.check(yearOf(req), check) : planner.year.view(yearOf(req), new Date(), { lighter: lighter ?? 0 });
+  }));
+  // Without Google, the device that syncs your calendar sends the year's all-day and multi-day events.
+  r.put('/year/:year/dates', h((req) => {
+    const { dates, device } = z
+      .object({
+        device: z.object({ id: z.string().min(1).max(100), name: z.string().max(100) }),
+        dates: z.array(z.object({ id: z.string().min(1).max(500), title: z.string().max(500), startDate: localDay, endDate: localDay })).max(2000),
+      })
+      .parse(req.body);
+    checkBridge(planner, { device });
+    return planner.year.putDates(yearOf(req), 'device', dates);
+  }));
+  r.post('/year/cards/:id', h((req) => {
+    const input = z.object({ response: z.enum(['book', 'move', 'skip']), startAt: when.optional(), endAt: when.optional() }).parse(req.body);
+    return planner.year.answerCard(String(req.params.id), input);
+  }));
 
   r.put('/device/events', h((req) => syncDevice(planner, DeviceSync.parse(req.body))));
 

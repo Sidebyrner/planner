@@ -70,6 +70,9 @@ export function weekInsights(store: Store, weekOf = new Date(), now = new Date()
   return insights;
 }
 
+/** The guess before any work was done: finished blocks take their minutes off estimateMin. */
+export const firstEstimate = (t: Pick<Task, 'estimateMin' | 'firstEstimateMin'>): number => t.firstEstimateMin ?? t.estimateMin;
+
 /** Per project, how long finished tasks really took against their estimates (last 90 days). */
 export function estimateAccuracy(tasks: Task[], projects: Map<string, { name: string }>, now = new Date()): Insights['estimates'] {
   const since = new Date(now.getTime() - 90 * 86400_000).toISOString();
@@ -82,7 +85,7 @@ export function estimateAccuracy(tasks: Task[], projects: Map<string, { name: st
   return [...groups.entries()]
     .filter(([, ts]) => ts.length >= MIN_SAMPLES)
     .map(([key, ts]) => {
-      const estimatedMin = ts.reduce((s, t) => s + t.estimateMin, 0);
+      const estimatedMin = ts.reduce((s, t) => s + firstEstimate(t), 0);
       const actualMin = ts.reduce((s, t) => s + t.actualMin, 0);
       return {
         projectId: key || null,

@@ -152,6 +152,55 @@ const MIGRATIONS: ((db: DatabaseSync) => void)[] = [
       ALTER TABLE events ADD COLUMN source_free INTEGER NOT NULL DEFAULT 0;
     `);
   },
+  // 7. Plan My Year (see year.ts): areas of life, and one plan a year with its answers, goals and
+  //    pace. Also a task's first estimate, kept once done blocks start taking minutes off it.
+  //    Dates here are local days ("2027-03-01"), not instants; weeks are named by their Monday.
+  (db) => {
+    db.exec(`
+      CREATE TABLE areas (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL DEFAULT 'slate', emoji TEXT NOT NULL DEFAULT '',
+        sort_order INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+        steady_min INTEGER NOT NULL DEFAULT 180, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE year_plans (
+        year INTEGER PRIMARY KEY, max_push INTEGER NOT NULL DEFAULT 2, leave_empty_pct INTEGER NOT NULL DEFAULT 50,
+        waking_start TEXT NOT NULL DEFAULT '07:00', waking_end TEXT NOT NULL DEFAULT '22:00',
+        show_slots INTEGER NOT NULL DEFAULT 1, usual_week TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE year_answers (
+        year INTEGER NOT NULL, key TEXT NOT NULL, value TEXT, skipped INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL DEFAULT 'app', answered_at TEXT NOT NULL, PRIMARY KEY (year, key)
+      );
+      CREATE TABLE year_items (
+        id TEXT PRIMARY KEY, year INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'this_year',
+        title TEXT NOT NULL, why TEXT NOT NULL DEFAULT '', area_id TEXT REFERENCES areas(id) ON DELETE SET NULL,
+        finish_line TEXT NOT NULL DEFAULT '', start_date TEXT, end_date TEXT, slot TEXT, needed_min INTEGER,
+        first_step TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'me',
+        event_id TEXT, asked_step TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE INDEX year_items_year ON year_items(year, kind);
+      CREATE TABLE year_pace (
+        year INTEGER NOT NULL, area_id TEXT NOT NULL REFERENCES areas(id) ON DELETE CASCADE,
+        week_start TEXT NOT NULL, level INTEGER NOT NULL, origin TEXT NOT NULL DEFAULT 'me',
+        PRIMARY KEY (year, area_id, week_start)
+      );
+      CREATE TABLE year_weeks (
+        week_start TEXT PRIMARY KEY, focus_item_id TEXT, focus TEXT, fit TEXT, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE year_cards (
+        id TEXT PRIMARY KEY, day TEXT NOT NULL, item_id TEXT NOT NULL, title TEXT NOT NULL, response TEXT NOT NULL,
+        start_at TEXT, end_at TEXT, event_id TEXT, responded_at TEXT NOT NULL
+      );
+      CREATE INDEX year_cards_day ON year_cards(day);
+      CREATE TABLE year_dates (
+        source TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL,
+        counts TEXT, PRIMARY KEY (source, id)
+      );
+      ALTER TABLE projects ADD COLUMN area_id TEXT REFERENCES areas(id) ON DELETE SET NULL;
+      ALTER TABLE tasks ADD COLUMN goal_id TEXT REFERENCES year_items(id) ON DELETE SET NULL;
+      ALTER TABLE tasks ADD COLUMN first_estimate_min INTEGER;
+    `);
+  },
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -217,6 +266,8 @@ const toTask = (r: Row): Task => ({
   minChunkMin: r.min_chunk_min ?? null,
   noSplit: !!r.no_split,
   actualMin: r.actual_min ?? 0,
+  firstEstimateMin: r.first_estimate_min ?? null,
+  goalId: r.goal_id ?? null,
   labels: parseJson<string[]>(r.labels, []),
   version: r.version ?? 1,
   // Filled in by Store.withActivity.
@@ -280,6 +331,7 @@ const toProject = (r: Row): Project => ({
   hostMatch: r.host_match ?? null,
   links: parseJson<Link[]>(r.links, []),
   brief: r.brief ?? '',
+  areaId: r.area_id ?? null,
   version: r.version ?? 1,
   // Filled in by Store.withJournal.
   journal: [],
@@ -313,7 +365,7 @@ export type TaskInput = Partial<
     Task,
     | 'title' | 'notes' | 'priority' | 'estimateMin' | 'dueAt' | 'status' | 'projectId' | 'checklist' | 'waitingOn' | 'followUpAt'
     | 'links' | 'contact' | 'source' | 'externalRef' | 'recurrence' | 'seriesId' | 'showFrom'
-    | 'pinnedAt' | 'afterTaskId' | 'minChunkMin' | 'noSplit' | 'labels'
+    | 'pinnedAt' | 'afterTaskId' | 'minChunkMin' | 'noSplit' | 'labels' | 'goalId'
   >
 >;
 export type EventInput = Partial<
@@ -446,8 +498,8 @@ export class Store {
     const order = (this.db.prepare('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM projects').get() as Row).n;
     this.db
       .prepare(
-        `INSERT INTO projects (id, name, tag, color, emoji, archived, sort_order, windows, window_strict, host_match, links, brief)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO projects (id, name, tag, color, emoji, archived, sort_order, windows, window_strict, host_match, links, brief, area_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -462,6 +514,7 @@ export class Store {
         input.hostMatch?.trim() || null,
         JSON.stringify(input.links ?? []),
         input.brief ?? '',
+        input.areaId ?? null,
       );
     return this.getProject(id)!;
   }
@@ -477,7 +530,7 @@ export class Store {
     this.db
       .prepare(
         `UPDATE projects SET name = ?, tag = ?, color = ?, emoji = ?, archived = ?, sort_order = ?, windows = ?,
-         window_strict = ?, host_match = ?, links = ?, brief = ?, version = version + 1 WHERE id = ?`,
+         window_strict = ?, host_match = ?, links = ?, brief = ?, area_id = ?, version = version + 1 WHERE id = ?`,
       )
       .run(
         next.name.trim(),
@@ -491,6 +544,7 @@ export class Store {
         next.hostMatch?.trim() || null,
         JSON.stringify(next.links ?? []),
         next.brief ?? '',
+        next.areaId ?? null,
         id,
       );
     return this.getProject(id);
@@ -606,8 +660,8 @@ export class Store {
       .prepare(
         `INSERT INTO tasks (id, title, notes, status, priority, estimate_min, due_at, created_at, completed_at,
            project_id, checklist, waiting_on, follow_up_at, links, contact, source, external_ref, recurrence, series_id, show_from,
-           pinned_at, after_task_id, min_chunk_min, no_split, labels)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           pinned_at, after_task_id, min_chunk_min, no_split, labels, goal_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -635,6 +689,7 @@ export class Store {
         input.minChunkMin ?? null,
         input.noSplit ? 1 : 0,
         JSON.stringify(cleanLabels(input.labels)),
+        input.goalId ?? null,
       );
     return this.getTask(id)!;
   }
@@ -652,7 +707,7 @@ export class Store {
         `UPDATE tasks SET title = ?, notes = ?, status = ?, priority = ?, estimate_min = ?,
          due_at = ?, completed_at = ?, project_id = ?, checklist = ?, waiting_on = ?, follow_up_at = ?, links = ?,
          contact = ?, source = ?, external_ref = ?, recurrence = ?, series_id = ?, show_from = ?,
-         pinned_at = ?, after_task_id = ?, min_chunk_min = ?, no_split = ?, labels = ?, version = version + 1 WHERE id = ?`,
+         pinned_at = ?, after_task_id = ?, min_chunk_min = ?, no_split = ?, labels = ?, goal_id = ?, version = version + 1 WHERE id = ?`,
       )
       .run(
         next.title,
@@ -679,6 +734,7 @@ export class Store {
         next.minChunkMin ?? null,
         next.noSplit ? 1 : 0,
         JSON.stringify(cleanLabels(next.labels)),
+        next.goalId ?? null,
         id,
       );
     return this.getTask(id);
@@ -687,6 +743,14 @@ export class Store {
   /** Adds minutes actually spent (a block marked done), or takes them back (un-marked). */
   addActualMinutes(id: string, minutes: number): void {
     this.db.prepare('UPDATE tasks SET actual_min = MAX(0, actual_min + ?) WHERE id = ?').run(Math.round(minutes), id);
+  }
+
+  /**
+   * The estimate the work started with. Done blocks take their minutes off the estimate, so this
+   * keeps the guess to compare the time spent with; null until then (the estimate still is it).
+   */
+  setFirstEstimate(id: string, minutes: number | null): void {
+    this.db.prepare('UPDATE tasks SET first_estimate_min = ? WHERE id = ?').run(minutes, id);
   }
 
   /** Server-managed follow-up fields, kept out of TaskInput so clients can't set them. */
