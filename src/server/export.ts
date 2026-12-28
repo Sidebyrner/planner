@@ -17,14 +17,29 @@ export interface ExportData {
   /** Task activity logs and project journals. Exports from before they existed have neither. */
   task_notes?: Record<string, unknown>[];
   project_entries?: Record<string, unknown>[];
+  /** Plan My Year: areas, plans, answers, goals, pace and the rest (since schema version 7). */
+  areas?: Record<string, unknown>[];
+  year_plans?: Record<string, unknown>[];
+  year_answers?: Record<string, unknown>[];
+  year_items?: Record<string, unknown>[];
+  year_pace?: Record<string, unknown>[];
+  year_weeks?: Record<string, unknown>[];
+  year_cards?: Record<string, unknown>[];
+  year_dates?: Record<string, unknown>[];
   settings: Settings;
 }
 
-// Order matters for import: events and notes point at tasks, journal entries at projects.
-const TABLES = ['projects', 'tasks', 'events', 'task_notes', 'project_entries'] as const;
+// Order matters for import: projects and year items point at areas, tasks at year items, events
+// and notes at tasks, journal entries at projects.
+const TABLES = [
+  'areas', 'projects', 'year_plans', 'year_answers', 'year_items', 'tasks', 'events', 'task_notes', 'project_entries',
+  'year_pace', 'year_weeks', 'year_cards', 'year_dates',
+] as const;
 type Table = (typeof TABLES)[number];
 /** Tables an older export may not have. */
-const OPTIONAL = new Set<Table>(['task_notes', 'project_entries']);
+const OPTIONAL = new Set<Table>([
+  'task_notes', 'project_entries', 'areas', 'year_plans', 'year_answers', 'year_items', 'year_pace', 'year_weeks', 'year_cards', 'year_dates',
+]);
 
 export class ImportRefused extends Conflict {}
 
@@ -37,11 +52,7 @@ export function exportData(store: Store, now = new Date()): ExportData {
     app: 'planner',
     version: 1,
     exportedAt: now.toISOString(),
-    projects: rows('projects'),
-    tasks: rows('tasks'),
-    events: rows('events'),
-    task_notes: rows('task_notes'),
-    project_entries: rows('project_entries'),
+    ...(Object.fromEntries(TABLES.map((t) => [t, rows(t)])) as Record<Table, Record<string, unknown>[]>),
     settings: store.getSettings(),
   };
 }
@@ -65,7 +76,7 @@ export function importData(store: Store, data: ExportData, opts: { replace?: boo
     throw new ImportRefused('This Planner already has data. Import with ?replace=true to wipe it and load the export instead.');
   }
 
-  const counts: Record<Table, number> = { projects: 0, tasks: 0, events: 0, task_notes: 0, project_entries: 0 };
+  const counts = Object.fromEntries(TABLES.map((t) => [t, 0])) as Record<Table, number>;
   store.transaction(() => {
     // Children first when wiping.
     for (const t of [...TABLES].reverse()) store.db.exec(`DELETE FROM ${t}`);

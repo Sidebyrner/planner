@@ -105,7 +105,7 @@ export interface Bridge {
  * every event. And only one device may be the bridge, or the mirror flips between
  * devices and a shared Planner calendar gets duplicates.
  */
-function checkBridge(planner: Planner, input: DeviceSyncInput): void {
+export function checkBridge(planner: Planner, input: Pick<DeviceSyncInput, 'device' | 'takeOver'>): void {
   if (planner.google.status().connected) {
     throw new Conflict(
       'Google Calendar is connected on the server, so Planner reads your calendar from Google. Turn off "Sync this device\'s calendars" here, or disconnect Google in Settings.',

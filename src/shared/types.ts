@@ -144,6 +144,10 @@ export interface Task {
   noSplit: boolean;
   /** Minutes actually spent: the blocks marked done for it. Set by the server. */
   actualMin: number;
+  /** The estimate before done blocks started counting it down; null until one does. Set by the server. */
+  firstEstimateMin?: number | null;
+  /** The year goal this is for (see YearItem), so a day's work says what it's for. */
+  goalId?: string | null;
   /** Free-form areas inside a project ("gbp", "social"), lower case. "watch" marks something to keep an eye on. */
   labels: string[];
   /** Goes up by one on every change to the task itself (not its log). Pass it back as ifVersion to pin a write. */
@@ -194,6 +198,8 @@ export interface Project {
   links: Link[];
   /** Objectives, how success is measured, standing rules. */
   brief: string;
+  /** The area of life it belongs to in the year plan, if any. Several projects can share one. */
+  areaId?: string | null;
   /** Goes up by one on every change to the project. Pass it back as ifVersion to pin a write. */
   version: number;
   /** The newest few journal entries, newest first. Set by the server. */
@@ -444,10 +450,176 @@ export interface AppState {
   gmail: GmailStatus;
   /** Guided routines (Plan My Day, Wrap Up…) and the day each was last finished, YYYY-MM-DD. */
   routinesDone?: Record<string, string>;
+  /** From the year plan. Missing on servers without one built in; null until a plan is started. */
+  year?: YearToday | null;
 }
 
 /** The working-hour ranges in force: per-day workHours when set, else the one weekly range. */
 export function workRanges(settings: Pick<Settings, 'workHours' | 'workDays' | 'workStart' | 'workEnd'>): WorkRange[] {
   if (settings.workHours?.length) return settings.workHours;
   return [{ days: settings.workDays, start: settings.workStart, end: settings.workEnd }];
+}
+
+// ---- Plan My Year. Dates here are local days ("2027-03-01"); weeks are named by their Monday.
+
+/** A part of life the year covers (Making, Home, People). Projects can belong to one. */
+export interface YearArea {
+  id: string;
+  name: string;
+  color: ProjectColor;
+  emoji: string;
+  sortOrder: number;
+  archived: boolean;
+  /** Minutes a week at Steady. Slow is half of it, Push is double. */
+  steadyMin: number;
+}
+
+/** 0 Off, 1 Slow, 2 Steady, 3 Push. */
+export type PaceLevel = 0 | 1 | 2 | 3;
+export const PACE_NAMES = ['Off', 'Slow', 'Steady', 'Push'] as const;
+
+/** What already fills an ordinary week, inside waking hours. */
+export interface UsualWeek {
+  /** Shifts and other long blocks. */
+  workMin: number;
+  /** Everything else on the calendar. */
+  otherMin: number;
+}
+
+export interface YearPlan {
+  year: number;
+  /** How many areas may be on Push in one week. */
+  maxPush: number;
+  /** The share of open time kept free, 0–90. */
+  leaveEmptyPct: number;
+  wakingStart: string;
+  wakingEnd: string;
+  /** The challenge, adventure and habit spots are shown. */
+  showSlots: boolean;
+  /** Null until it's confirmed; a guess is used until then. */
+  usualWeek: UsualWeek | null;
+}
+
+/** goal, the one big challenge, a small adventure, a quarter's habit, time off, or a fixed date. */
+export type YearItemKind = 'goal' | 'big' | 'adventure' | 'habit' | 'off' | 'date';
+export type YearItemStatus = 'idea' | 'this_year' | 'maybe' | 'not_this_year' | 'later' | 'done' | 'let_go';
+
+export interface YearItem {
+  id: string;
+  year: number;
+  kind: YearItemKind;
+  status: YearItemStatus;
+  title: string;
+  /** Where it came from: something you said, or something on your calendar. */
+  why: string;
+  areaId: string | null;
+  /** How you'll know it's done. */
+  finishLine: string;
+  startDate: string | null;
+  /** Last day, inclusive. */
+  endDate: string | null;
+  /** Which spot it fills: an adventure's two months ("1"–"6"), a habit's quarter ("q1"–"q4"). */
+  slot: string | null;
+  /** Your own guess at the work, before Planner adds for how long things really take. */
+  neededMin: number | null;
+  firstStep: string;
+  sortOrder: number;
+  /** Who wrote it: you, Planner's rules, the model on the device, or Claude. */
+  origin: 'me' | 'planner' | 'model' | 'claude';
+  /** The calendar event made for it, once you said yes to that. */
+  eventId: string | null;
+  updatedAt: string;
+}
+
+export interface YearAnswer {
+  key: string;
+  value: unknown;
+  skipped: boolean;
+  source: 'app' | 'claude';
+  answeredAt: string;
+}
+
+/** An all-day or multi-day event somewhere in the year, read apart from the 60-day calendar. */
+export interface YearDate {
+  source: 'google' | 'device';
+  id: string;
+  title: string;
+  startDate: string;
+  endDate: string;
+  /** Your call on it: away days take the time out, "note" keeps them, "hide" drops it. Null = Planner's guess. */
+  counts: 'away' | 'note' | 'hide' | null;
+}
+
+/** One week's room and pace, worked out on the server so every client agrees. */
+export interface YearWeek {
+  weekStart: string;
+  /** 'calendar' = your real events; 'estimate' = your usual week. */
+  basis: 'calendar' | 'estimate';
+  daysOff: number;
+  openMin: number;
+  /** What the year may use, after everyday tasks and the share left empty. */
+  yearMin: number;
+  /** What the pace asks for. */
+  askedMin: number;
+  pushAreas: string[];
+  fits: boolean;
+  /** Said plainly when it doesn't fit; null when it does. */
+  note: string | null;
+}
+
+export interface YearSuggestion {
+  title: string;
+  /** The reason, always from an answer or the calendar. Never empty. */
+  because: string;
+  /** Send this as the answer's value to choose it. */
+  value: unknown;
+}
+
+/** One question, with everything a screen or a chat needs to ask it. */
+export interface YearQuestion {
+  key: string;
+  step: string;
+  sitting: number;
+  sittingName: string;
+  title: string;
+  text: string;
+  /** The one obvious button. */
+  main: string;
+  /** What the main button answers, when it can be pressed without typing anything. */
+  accept?: unknown;
+  /** Other buttons, with the value each one answers. */
+  others: { label: string; value?: unknown }[];
+  /** At most three. */
+  suggestions: YearSuggestion[];
+  /** Typing or saying your own answer is welcome. */
+  somethingElse: boolean;
+  /** Every question can be skipped. */
+  canSkip: true;
+  minutes: number;
+  itemId?: string;
+  /** What the answer's value looks like, in words. */
+  answerWith: string;
+  /** What the screen shows: the usual week, the dates, the areas, the ideas. */
+  show?: unknown;
+}
+
+/** The year, as small as /api/state can carry it. Null when there's no plan yet. */
+export interface YearToday {
+  year: number;
+  /** "Today is for: Raised beds · 1 h at 7 PM." */
+  today: string;
+  focus: string | null;
+  goals: { id: string; title: string; areaId: string | null }[];
+  card: YearCard | null;
+}
+
+/** One small step from the year, offered once a day. */
+export interface YearCard {
+  id: string;
+  itemId: string;
+  title: string;
+  because: string;
+  minutes: number;
+  startAt: string;
+  endAt: string;
 }

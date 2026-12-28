@@ -7,6 +7,7 @@ import { Inbox } from './inbox.js';
 import { suggestedEstimate, weekInsights } from './insights.js';
 import { nextDue, showFromFor } from './recurrence.js';
 import { batchTitle, busyMatcher, findFreeSlots, freeMatcher, ignoreMatcher, proposeSchedule } from './scheduler.js';
+import { YearPlans } from './year.js';
 import { iso, type EventInput, type ProjectInput, type Store, type TaskInput } from './store.js';
 
 /** A block to book: one task, or a batch of short tasks sharing one block. */
@@ -62,7 +63,12 @@ export class Planner {
     readonly store: Store,
     readonly google: GoogleCalendar,
     readonly gmail?: Gmail,
-  ) {}
+  ) {
+    this.year = new YearPlans(this);
+  }
+
+  /** Plan My Year: goals, pace and time off for a whole year. */
+  readonly year: YearPlans;
 
   // Google is best-effort: a failed write-through never loses the local change.
   private async withGoogle(fn: () => Promise<void>): Promise<void> {
@@ -81,12 +87,14 @@ export class Planner {
   }
 
   createProject(input: ProjectInput & { name: string }): Project {
+    this.checkArea(input.areaId);
     return this.store.createProject(input);
   }
 
   updateProject(id: string, patch: ProjectInput, opts: { ifVersion?: number } = {}): Project {
     const before = this.store.getProject(id);
     if (before) checkVersion('project', before, opts.ifVersion);
+    this.checkArea(patch.areaId);
     const project = this.store.updateProject(id, patch);
     if (!project) throw new NotFound(`No project with id ${id}`);
     return project;
@@ -106,6 +114,14 @@ export class Planner {
     const found = byId ?? byName ?? matchProject(ref.replace(/^#/, ''), all);
     if (!found) throw new NotFound(`No project matches "${ref}". Known: ${all.filter((p) => !p.archived).map((p) => `#${p.tag}`).join(', ') || 'none yet'}.`);
     return found;
+  }
+
+  private checkArea(areaId: string | null | undefined): void {
+    if (areaId && !this.year.hasArea(areaId)) throw new NotFound(`No area with id ${areaId}`);
+  }
+
+  private checkGoal(goalId: string | null | undefined): void {
+    if (goalId && !this.year.getItem(goalId)) throw new NotFound(`No year goal with id ${goalId}`);
   }
 
   private checkProject(projectId: string | null | undefined): void {
@@ -180,6 +196,7 @@ export class Planner {
 
   createTask(input: TaskInput & { title: string }): Task {
     this.checkProject(input.projectId);
+    this.checkGoal(input.goalId);
     if (input.status === 'waiting' && !input.followUpAt) {
       input = { ...input, followUpAt: new Date(Date.now() + 2 * 86400_000).toISOString() };
     }
@@ -192,6 +209,7 @@ export class Planner {
 
   async updateTask(id: string, patch: TaskInput, opts: { keepBlockId?: string; ifVersion?: number } = {}): Promise<Task> {
     if ('projectId' in patch) this.checkProject(patch.projectId);
+    this.checkGoal(patch.goalId);
     const before = this.store.getTask(id);
     if (before) checkVersion('task', before, opts.ifVersion);
     if (before && patch.status === 'waiting' && !patch.followUpAt && !before.followUpAt) {
@@ -269,7 +287,8 @@ export class Planner {
       title: task.title,
       notes: task.notes,
       priority: task.priority,
-      estimateMin: task.estimateMin,
+      // What the whole task takes, not what was left after its last block.
+      estimateMin: task.firstEstimateMin ?? task.estimateMin,
       dueAt,
       projectId: task.projectId,
       checklist: task.checklist.map((c) => ({ ...c, done: false })),
@@ -280,6 +299,7 @@ export class Planner {
       recurrence: task.recurrence,
       seriesId,
       showFrom: showFromFor(task.recurrence, dueAt, zone),
+      goalId: task.goalId,
     });
   }
 
@@ -376,6 +396,7 @@ export class Planner {
     await this.captureEmailIfDue(now);
     await this.rebookUnmarked(now).catch((err) => console.error('Rebooking unmarked blocks failed:', err));
     await this.checkRepliesIfStale().catch(() => {});
+    await this.year.housekeeping(now).catch((err) => console.error('Reading the year\'s dates failed:', err));
   }
 
   /**
@@ -624,6 +645,8 @@ export class Planner {
           continue;
         }
         const left = Math.max(0, task.estimateMin - minutes);
+        // The estimate now counts down to what's left; remember what the guess was.
+        if (left > 0 && task.firstEstimateMin == null) this.store.setFirstEstimate(task.id, task.estimateMin);
         tasks.push(
           left === 0 && task.status !== 'done'
             ? await this.updateTask(task.id, { status: 'done' }, keep)
@@ -634,6 +657,7 @@ export class Planner {
         if (block.outcome === 'done') {
           if (task.status === 'done') await this.updateTask(task.id, { status: 'todo' });
           else if (ids.length === 1) this.store.updateTask(task.id, { estimateMin: task.estimateMin + minutes });
+          if (!task.actualMin) this.store.setFirstEstimate(task.id, null);
         }
         tasks.push(this.store.getTask(task.id)!);
       }
@@ -893,7 +917,7 @@ export class Planner {
    * Working hours mean nothing until the timezone is known: with the UTC default,
    * "09:00" would book 4 AM in New York. Refuse instead of guessing.
    */
-  private requireTimezone(): void {
+  requireTimezone(): void {
     if (!this.store.getSettings().timezoneConfirmed) {
       throw new TimezoneUnset(
         'Planner does not know your timezone yet, so working hours would be read as UTC. Open the Planner app once, ' +
@@ -922,6 +946,7 @@ export class Planner {
       now,
       taskIds: opts.taskIds,
       until: opts.until,
+      year: this.year.scheduling(now),
     });
   }
 
@@ -954,7 +979,8 @@ export class Planner {
         (e.taskId ? lessUrgent(e.taskId) : e.taskIds.length > 0 && e.taskIds.every(lessUrgent)),
     );
     const movableIds = new Set(movable.map((e) => e.id));
-    const first = proposeSchedule({ tasks, events: events.filter((e) => !movableIds.has(e.id)), settings, projects, now, taskIds: [task.id], batch: false });
+    const year = this.year.scheduling(now);
+    const first = proposeSchedule({ tasks, events: events.filter((e) => !movableIds.has(e.id)), settings, projects, now, taskIds: [task.id], batch: false, year });
     const overlaps = (e: CalEvent) => first.blocks.some((b) => b.startAt < e.endAt && b.endAt > e.startAt);
     const release = movable.filter(overlaps);
     if (!release.length) {
@@ -970,7 +996,7 @@ export class Planner {
     }));
     const displaced = [...new Set(release.flatMap((e) => (e.taskId ? [e.taskId] : e.taskIds)))];
     const second = proposeSchedule({
-      tasks, events: [...events.filter((e) => !releaseIds.has(e.id)), ...asEvents], settings, projects, now, taskIds: displaced,
+      tasks, events: [...events.filter((e) => !releaseIds.has(e.id)), ...asEvents], settings, projects, now, taskIds: displaced, year,
     });
     return {
       blocks: [...first.blocks, ...second.blocks].sort((a, b) => a.startAt.localeCompare(b.startAt)),
