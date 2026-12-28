@@ -7,7 +7,7 @@ import {
 } from '../shared/types.js';
 import { Conflict, NotFound, UserError } from './errors.js';
 import type { Planner } from './planner.js';
-import { busyFrom, subtract, union, type YearScheduling } from './scheduler.js';
+import { busyFrom, subtract, union, yearBusy, type YearScheduling } from './scheduler.js';
 import { iso } from './store.js';
 import { areaId, draftAreas, draftGoalDates, draftPace, guessArea, paceKey, spanWords, spansOf, splitIdeas, steadyFor, type YearContext } from './yearDraft.js';
 import {
@@ -273,7 +273,7 @@ export class YearPlans {
     const from = now.getTime() + 60 * MIN;
     const to = DateTime.fromJSDate(now, { zone }).startOf('day').plus({ days: 7 }).toMillis();
     const events = this.planner.listEvents({ from: new Date(from - DAY_MS).toISOString(), to: new Date(to).toISOString() });
-    const free = subtract(wakingWindows(plan, zone, from, to, off), busyFrom(events, settings));
+    const free = subtract(wakingWindows(plan, zone, from, to, off), yearBusy(events, settings));
     const step = 15 * MIN;
     const out: (FreeSlot & { words: string; because: string })[] = [];
     const days = new Set<string>();
@@ -908,7 +908,7 @@ export class YearPlans {
     const zone = this.store.getSettings().timezone;
     const start = DateTime.fromISO(day, { zone });
     const events = this.planner.listEvents({ from: start.toUTC().toISO()!, to: start.plus({ days: 1 }).toUTC().toISO()! });
-    const open = subtract(wakingWindows(ctx.plan, zone, start.toMillis(), start.plus({ days: 1 }).toMillis()), busyFrom(events, this.store.getSettings()));
+    const open = subtract(wakingWindows(ctx.plan, zone, start.toMillis(), start.plus({ days: 1 }).toMillis()), yearBusy(events, this.store.getSettings()));
     if (open.reduce((s, i) => s + (i.end - i.start), 0) / MIN < FULL_DAY_MIN) return null;
     for (const { goal, step } of steps) {
       if (goal.areaId && ctx.areas.some((a) => a.id === goal.areaId) && ctx.level(goal.areaId, mondayOf(day)) === 0) continue;

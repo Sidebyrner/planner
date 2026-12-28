@@ -250,6 +250,30 @@ describe('limits', () => {
   });
 });
 
+describe('shifts set to let short tasks in', () => {
+  for (const how of ['ignored', 'free'] as const) {
+    it(`still count as taken for the year when ${how}`, async () => {
+      const planner = robinsCalendar(newPlanner());
+      const before = planner.year.view(Y);
+      for (const e of planner.listEvents({}).filter((x) => x.title === 'Garden centre')) planner.store.updateEvent(e.id, { [how]: true });
+      const after = planner.year.view(Y);
+      expect(after.room).toEqual(before.room);
+      expect(after.room.usualWeek).toMatchObject({ workHours: 40, from: 'calendar' });
+      expect(after.weeks).toEqual(before.weeks);
+      // Nor is a first step offered in the middle of one: today's ends at 5 PM.
+      await goal(planner);
+      expect(planner.year.today()!.card!.startAt).toBe('2026-12-28T22:00:00.000Z');
+    });
+  }
+
+  it('does not count a long event the calendar itself shows as free', () => {
+    const planner = robinsCalendar(newPlanner());
+    const before = planner.year.view(Y).weeks;
+    planner.store.createEvent({ title: 'Street festival', startAt: '2027-01-02T15:00:00Z', endAt: '2027-01-02T23:00:00Z', source: 'device', externalId: 'fest', calendarFree: true });
+    expect(planner.year.view(Y).weeks).toEqual(before);
+  });
+});
+
 describe('the calendar', () => {
   const slot = { startAt: '2026-12-29T23:00:00Z', endAt: '2026-12-29T23:30:00Z' };
 

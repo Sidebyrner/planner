@@ -1,13 +1,13 @@
 import { DateTime } from 'luxon';
 import type { CalEvent, PaceLevel, Settings, Task, UsualWeek, YearArea, YearPlan, YearWeek } from '../shared/types.js';
 import { firstEstimate } from './insights.js';
-import { busyFrom, busyMatcher, subtract, union, windowsFrom, type Interval } from './scheduler.js';
+import { busyMatcher, shiftTimes, subtract, union, windowsFrom, yearBusy, type Interval } from './scheduler.js';
 
 /**
  * How much a year can hold. Every number Claude or an app shows comes from here, so they
  * always agree. Pure functions: nothing here reads or writes the database.
  *
- *   open time  = waking hours − shifts, events and days off
+ *   open time  = waking hours − shifts (even ones ignored for short tasks), events and days off
  *   year's time = (open time − everyday tasks) × (1 − the share left empty)
  */
 
@@ -24,8 +24,6 @@ export const CAUTIOUS_FACTOR = 1.5;
 export const FACTOR_SAMPLES = 5;
 /** Used, and said to be a guess, when there's no calendar to look at. */
 export const ASSUMED_WEEK: UsualWeek = { workMin: 40 * 60, otherMin: 5 * 60 };
-/** An event this long is a shift (or as good as one). */
-const SHIFT_MIN = 4 * 60;
 
 // ---- local days and weeks
 
@@ -117,7 +115,7 @@ export function weekRooms(input: {
   const { plan, settings, off, now } = input;
   const zone = settings.timezone;
   // Planner's own blocks are the work being planned; everyday ones are counted as everyday tasks.
-  const busy = union(busyFrom(input.events.filter((e) => !isBlock(e)), settings));
+  const busy = yearBusy(input.events.filter((e) => !isBlock(e)), settings);
   return input.weeks.map((weekStart) => {
     const { from, to, days } = wakingWeek(plan, zone, weekStart);
     const daysOff = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)).filter((d) => off.has(d)).length;
@@ -157,10 +155,8 @@ export function guessUsualWeek(input: { events: CalEvent[]; settings: Settings; 
   const { settings, plan } = input;
   const zone = settings.timezone;
   const events = input.events.filter((e) => !isBlock(e));
-  const isShift = busyMatcher(settings);
-  const shifts = events.filter((e) => isShift(e) || (!e.allDay && Date.parse(e.endAt) - Date.parse(e.startAt) >= SHIFT_MIN * MIN));
-  const all = union(busyFrom(events, settings));
-  const work = union(busyFrom(shifts, settings));
+  const all = yearBusy(events, settings);
+  const work = union([...yearBusy(events.filter(busyMatcher(settings)), settings), ...shiftTimes(events, settings)]);
   const samples: UsualWeek[] = [];
   for (let i = -4; i <= 1; i++) {
     const windows = wakingWeek(plan, zone, addDays(mondayOf(input.today), i * 7)).days.map((d) => d.window);

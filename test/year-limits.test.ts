@@ -149,6 +149,19 @@ describe('the year in the scheduler', () => {
     expect(p.unscheduled.some((u) => u.taskId === t.id)).toBe(false);
   });
 
+  it('stays out of a shift that is ignored so short tasks can go inside it', () => {
+    const planner = setup();
+    const shifts = [1, 2, 3, 4, 5].map((d) => planner.store.createEvent({ title: 'Garden centre', startAt: `2027-03-0${d}T15:00:00Z`, endAt: `2027-03-0${d}T23:00:00Z`, source: 'device', externalId: `s${d}` }));
+    for (const s of shifts) planner.store.updateEvent(s.id, { ignored: true });
+    const t = goalTask(planner);
+    const p = proposeSchedule({ ...input(planner), year: year() });
+    const over = (b: { startAt: string; endAt: string }) => shifts.some((s) => b.startAt < s.endAt && b.endAt > s.startAt);
+    const goalBlocks = p.blocks.filter((b) => b.taskId === t.id);
+    expect(goalBlocks.length).toBeGreaterThan(0);
+    expect(goalBlocks.some(over)).toBe(false);
+    expect(p.blocks.filter((b) => b.taskId !== t.id).some(over)).toBe(true); // ordinary tasks still may
+  });
+
   it('keeps time off free of every kind of work', () => {
     const planner = setup();
     goalTask(planner);

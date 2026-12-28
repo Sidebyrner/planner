@@ -151,6 +151,22 @@ export function busyFrom(
     });
 }
 
+/** An event this long is a shift, or as good as one. */
+export const SHIFT_MIN = 4 * 60;
+
+/**
+ * Shifts and other long events, even ones ignored or marked free in Planner. Those settings let
+ * short tasks go inside a shift; they don't turn it into free time for a year goal. An event the
+ * calendar itself shows as free (a festival you follow) still doesn't count.
+ */
+export function shiftTimes(events: CalEvent[], settings: Settings): Interval[] {
+  const long = events.filter((e) => !e.allDay && !isBlock(e) && !e.calendarFree && Date.parse(e.endAt) - Date.parse(e.startAt) >= SHIFT_MIN * MIN);
+  return busyFrom(long.map((e) => ({ ...e, ignored: false, free: false })), { ...settings, ignoreMatch: [], ignoredSeries: [], freeSeries: [] });
+}
+
+/** What the year plan counts as taken: everything busy, and every shift. */
+export const yearBusy = (events: CalEvent[], settings: Settings): Interval[] => union([...busyFrom(events, settings), ...shiftTimes(events, settings)]);
+
 function snapped(intervals: Interval[]): Interval[] {
   return intervals
     .map((i) => ({ start: snapUp(i.start), end: i.end }))
@@ -232,7 +248,7 @@ function single(task: Task, remaining: number): Work {
  * goal get its hours and its limits; everyone else's only change is that rest days stay free.
  */
 export interface YearScheduling {
-  /** Waking hours, for goal work whose project has no hours of its own. */
+  /** Waking hours, for goal work whose project has no hours of its own. Shifts are taken out of them. */
   hours: TimeWindow[];
   areaOf: (goalId: string) => string | null;
   areaName: (areaId: string) => string;
@@ -470,7 +486,7 @@ export function proposeSchedule(input: {
   const breaks = [...breakTimes(settings, now, horizon), ...(year ? dayTimes(year.restDays) : [])];
 
   // Work for a year goal may use waking hours, not on days away, and only as much as its area has left.
-  const waking = year ? windowsFrom(year.hours, zone, now, horizon) : [];
+  const waking = year ? subtract(windowsFrom(year.hours, zone, now, horizon), shiftTimes(events, settings)) : [];
   const away = year ? dayTimes(year.awayDays) : [];
   const forGoal = (plan: ReturnType<typeof planFor>, projectId: string | null) => {
     const p = projectId ? projects.get(projectId) : undefined;
